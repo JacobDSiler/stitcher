@@ -82,9 +82,9 @@ class FreeTool(PairMaker):
         o = self.current.outline
         base = o.distance(self.current.start)
         live["guide"][:] = [
-            tuple(o.point(o.position(base + t))) for t in self.guides() if t * self.current.travel >= 0
+            o.spot(o.position(base + t)) for t in self.guides() if t * self.current.travel >= 0
         ]
-        live["points"][:] = [tuple(o.point(self.current.start)), tuple(o.point(self.current.end))]
+        live["points"][:] = [o.spot(self.current.start), o.spot(self.current.end)]
         text, warn = f"{self.current.length * 100:.1f} cm", False
         if self.side == 1:
             gap = sum(s.length for s in self.sides[1]) + self.current.length
@@ -100,7 +100,7 @@ class FreeTool(PairMaker):
         snap = not event.ctrl
         if self.current is None:
             hit = self.picker.place(view, snap=snap)
-            sew_indicators.live["points"][:] = [tuple(hit[0].point(hit[1]))] if hit else []
+            sew_indicators.live["points"][:] = [hit[0].spot(hit[1])] if hit else []
             return
         c = self.current
         hit = self.picker.place(view, key=c.outline.key, radius=float("inf"), snap=snap)
@@ -109,7 +109,7 @@ class FreeTool(PairMaker):
             if snap:
                 base = c.outline.distance(c.start)
                 for t in self.guides():
-                    point = c.outline.point(c.outline.position(base + t))
+                    point = c.outline.spot(c.outline.position(base + t))
                     if t * c.travel > 0 and pixels_from(view, point) < GUIDE_SNAP:
                         c.travel = t
             self._apply_typed()

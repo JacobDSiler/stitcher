@@ -81,12 +81,15 @@ def redraw():
         return
     for window in wm.windows:
         for area in window.screen.areas:
-            if area.type == "VIEW_3D":
+            if area.type in {"VIEW_3D", "IMAGE_EDITOR"}:
                 area.tag_redraw()
 
 
 @bpy.app.handlers.persistent
 def _on_history(*_args):
+    from .. import flat
+
+    flat.forget()
     tag_dirty()
 
 

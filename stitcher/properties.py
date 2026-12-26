@@ -120,6 +120,11 @@ class STITCHER_SceneProps(bpy.types.PropertyGroup):
         default="MIDPOINT",
     )
 
+    show_patterns: BoolProperty(
+        name="Patterns in UV Editors",
+        description="In Object Mode, UV editors show the garment's flat patterns",
+        default=True, update=_redraw,
+    )
     show_overlays: BoolProperty(name="Show Overlays", default=True, update=_redraw)
     show_boundaries: BoolProperty(name="Boundaries", default=True, update=_redraw)
     show_seams: BoolProperty(name="Segments and Sewing", default=True, update=_redraw)

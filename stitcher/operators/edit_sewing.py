@@ -4,6 +4,7 @@ import bpy
 
 from .. import identity, outline, properties, stitching
 from ..drawing import sew_indicators, tag_dirty
+from ..flat import Spot
 from ..outline import Stretch, stretch_of_segment
 from ..picking import pixels_from
 from ..reg import safe_register_classes, safe_unregister_classes
@@ -18,6 +19,12 @@ def pairs_using(scene, segment_id):
         if not p.is_sewn
         and any(r.segment_id == segment_id for g in (p.group_a, p.group_b) for r in g)
     ]
+
+
+def line_end(line, end):
+    spot = Spot(line[end])
+    spot.flat = line.flat[end] if line.flat is not None else None
+    return spot
 
 
 def resize_segment(context, segment_id, stretch):
@@ -72,10 +79,9 @@ class STITCHER_OT_edit_sewing(ViewportTool, bpy.types.Operator):
             line = segment_line(context, seg_id, flipped)
             if self.drag and self.drag[0] == seg_id:
                 line = self.drag[1].polyline()
-                line = [tuple(p) for p in (line[::-1] if self.drag[2] else line)]
-                line = line[::-1] if flipped else line
+                line = line.back() if self.drag[2] != flipped else line
             live[name].append(line)
-            live["points"] += [tuple(line[0]), tuple(line[-1])]
+            live["points"] += [line_end(line, 0), line_end(line, -1)]
 
     def lengths(self, context):
         pair = context.scene.sew_pairs[self.index]
@@ -108,8 +114,9 @@ class STITCHER_OT_edit_sewing(ViewportTool, bpy.types.Operator):
     def on_click(self, context, view, event):
         for _name, seg_id, _flipped in self.refs(context):
             seg = properties.resolve_segment_ref(context.scene.stitcher, seg_id)
-            for at_start, vertex in ((True, seg.vertices[0]), (False, seg.vertices[-1])):
-                if pixels_from(view, vertex.world_co) > HANDLE_RADIUS:
+            line = segment_line(context, seg_id)
+            for at_start, end in ((True, 0), (False, -1)):
+                if pixels_from(view, line_end(line, end)) > HANDLE_RADIUS:
                     continue
                 self.picker.refresh()
                 s = stretch_of_segment(self.picker.outlines, seg)

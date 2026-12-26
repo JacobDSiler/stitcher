@@ -19,10 +19,10 @@ import bpy
 
 from . import detection, drawing, identity, jobs, matching, operators, pairing_ops, panels, properties, stitching, toolbar
 from .data import sew_pairs as data_sew_pairs
-from .drawing import sew_indicators
+from .drawing import pattern_window as sheet_drawing, sew_indicators
 from .operators import (
     bake_maps, clearance, deform_density, edit_sewing, export_pdf, findings, free_sewing, garments,
-    import_md, magic_run, production, reduce, retopo, retopo_native, retopo_prep, sew_free,
+    import_md, magic_run, pattern_window, production, reduce, retopo, retopo_native, retopo_prep, sew_free,
     sew_group, thickness, uv_pack, uv_relax,
 )
 
@@ -30,7 +30,7 @@ _MODULES = (
     jobs, operators, pairing_ops, sew_free, sew_group, edit_sewing, free_sewing,
     panels, import_md, magic_run, retopo, retopo_prep, retopo_native, garments, uv_pack,
     bake_maps, thickness, uv_relax, production, reduce, clearance, deform_density, findings,
-    export_pdf, toolbar,
+    export_pdf, pattern_window, toolbar,
 )
 
 
@@ -101,6 +101,7 @@ def register():
         module.register()
     drawing.register_draw_handler()
     sew_indicators.register_draw_handler()
+    sheet_drawing.register_draw_handler()
     if _depsgraph_update_handler not in bpy.app.handlers.depsgraph_update_post:
         bpy.app.handlers.depsgraph_update_post.append(_depsgraph_update_handler)
 
@@ -116,6 +117,7 @@ def unregister():
             pass
 
     _try(lambda: bpy.app.handlers.depsgraph_update_post.remove(_depsgraph_update_handler))
+    _try(sheet_drawing.unregister_draw_handler)
     _try(sew_indicators.unregister_draw_handler)
     _try(drawing.unregister_draw_handler)
     for module in reversed(_MODULES):

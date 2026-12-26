@@ -10,9 +10,11 @@ from dataclasses import dataclass
 
 import bmesh
 import bpy
+import numpy as np
 from mathutils import Vector
 
 from . import detection, identity, properties
+from .flat import Line, Spot
 
 # Closer to a vertex than this share of an edge: use the vertex itself.
 SNAP_TO_VERTEX = 0.03
@@ -25,6 +27,8 @@ class Outline:
         self.closed = loop.is_closed
         self.points = [Vector(v.world_co) for v in loop.vertices]
         self.uids = [v.uid for v in loop.vertices]
+        self.indices = [v.vertex_index for v in loop.vertices]
+        self.flat = None  # places on the 2D sheet, filled in by the picker
         self.count = len(self.points)
         self.arc = [0.0]
         for i in range(self.count if self.closed else self.count - 1):
@@ -53,6 +57,15 @@ class Outline:
     def point(self, position):
         i = min(int(position), len(self.arc) - 2)
         return self.points[i].lerp(self.points[(i + 1) % self.count], position - i)
+
+    def spot(self, position):
+        """``point``, with its place on the 2D sheet."""
+        spot = Spot(self.point(position))
+        if self.flat is not None:
+            i = min(int(position), len(self.arc) - 2)
+            a, b = self.flat[i], self.flat[(i + 1) % self.count]
+            spot.flat = a + (b - a) * (position - i)
+        return spot
 
     def clamp_travel(self, start, travel):
         """Keep a stretch on the outline, and at most once round it."""
@@ -83,9 +96,13 @@ class Outline:
             for i, a in enumerate(self.arc[: self.count]):
                 d = a + turn * self.total
                 if low + 1e-9 < d < high - 1e-9:
-                    inner.append((d, self.points[i]))
+                    inner.append((d, i))
         inner.sort(key=lambda item: item[0], reverse=travel < 0)
-        return [self.point(start), *(p for _d, p in inner), self.point(self.position(end))]
+        first, last = self.spot(start), self.spot(self.position(end))
+        line = Line([self.point(start), *(self.points[i] for _d, i in inner), self.point(self.position(end))])
+        if self.flat is not None:
+            line.flat = np.array([first.flat, *(self.flat[i] for _d, i in inner), last.flat])
+        return line
 
 
 @dataclass

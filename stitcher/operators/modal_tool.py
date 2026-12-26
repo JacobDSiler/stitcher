@@ -2,7 +2,7 @@
 
 import bpy
 
-from .. import detection, drawing, properties
+from .. import detection, drawing, flat, properties
 from ..drawing import sew_indicators
 from ..picking import Picker, segment_points, view_under_mouse
 
@@ -65,8 +65,8 @@ class ViewportTool:
         return False
 
     def invoke(self, context, event):
-        if context.area is None or context.area.type != "VIEW_3D":
-            self.report({"WARNING"}, "Start this tool from the 3D View")
+        if context.area is None or (context.area.type != "VIEW_3D" and not flat.is_window(context.area)):
+            self.report({"WARNING"}, "Start this tool from the 3D View or the 2D pattern window")
             return {"CANCELLED"}
         if context.mode != "OBJECT":
             bpy.ops.object.mode_set(mode="OBJECT")
@@ -93,8 +93,7 @@ class ViewportTool:
             context,
             f"{self.bl_label}:  {self.hint(context)}   |   B / N / M: Edit / Segment / Free Sewing   |   Esc: Exit"
         )
-        if context.area:
-            context.area.tag_redraw()
+        drawing.redraw()
 
     def _stop(self, context):
         sew_indicators.clear_live()
@@ -118,7 +117,7 @@ class ViewportTool:
         return result
 
     def modal(self, context, event):
-        if context.area is None:
+        if context.window is None:
             return self._stop(context)
         if event.type in {"LEFT_SHIFT", "RIGHT_SHIFT"} and event.value == "RELEASE":
             self.on_shift_released(context)
@@ -291,7 +290,7 @@ class PairMaker(ViewportTool):
 
 def segment_line(context, segment_id, flipped=False):
     points = segment_points(context.scene.stitcher, segment_id)
-    return points[::-1] if flipped else points
+    return points.back() if flipped else points
 
 
 def over_an_inch(gap):

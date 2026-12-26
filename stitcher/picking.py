@@ -1,36 +1,56 @@
 """What is under the mouse, for the sewing tools."""
 
+from typing import NamedTuple
+
 import numpy as np
 
-from . import drawing
+from . import drawing, flat
 from .outline import all_outlines
 
 PICK_RADIUS = 18.0  # pixels
 SNAP_RADIUS = 9.0
 
 
+class View(NamedTuple):
+    """Where the mouse is: a 3D view, or the 2D pattern sheet."""
+
+    region: object
+    rv3d: object  # region data, or a flat.FlatView
+    mouse: tuple
+
+    @property
+    def flat(self):
+        return isinstance(self.rv3d, flat.FlatView)
+
+
 def view_under_mouse(context, event):
-    """(region, region_data, (x, y)) of the 3D view under the mouse, or None.
+    """The view under the mouse, in any area of the window, or None.
 
     Tools are started from the sidebar, so the event's own region cannot be
     trusted. Panels drawn over the view do not count as the view.
     """
-    area = context.area
-    if area is None or area.type != "VIEW_3D":
-        return None
     x, y = event.mouse_x, event.mouse_y
-    window = None
-    for region in area.regions:
-        inside = region.x <= x < region.x + region.width and region.y <= y < region.y + region.height
-        if not inside or region.width <= 1:
+    screen = context.window.screen if context.window else None
+    for area in screen.areas if screen else ():
+        if not (area.x <= x < area.x + area.width and area.y <= y < area.y + area.height):
             continue
-        if region.type == "WINDOW":
-            window = region
-        elif region.type in {"UI", "TOOLS", "HEADER", "TOOL_HEADER"}:
+        sheet = flat.is_window(area)
+        if area.type != "VIEW_3D" and not sheet:
             return None
-    if window is None:
-        return None
-    return window, context.space_data.region_3d, (x - window.x, y - window.y)
+        window = None
+        for region in area.regions:
+            inside = region.x <= x < region.x + region.width and region.y <= y < region.y + region.height
+            if not inside or region.width <= 1:
+                continue
+            if region.type == "WINDOW":
+                window = region
+            elif region.type in {"UI", "TOOLS", "HEADER", "TOOL_HEADER"}:
+                return None
+        if window is None:
+            return None
+        data = flat.FlatView(window) if sheet else area.spaces.active.region_3d
+        return View(window, data, (x - window.x, y - window.y))
+    return None
 
 
 def project(matrix, width, height, points):
@@ -80,9 +100,11 @@ class Picker:
 
     def refresh(self):
         visible = drawing.visible_objects(self.scene)
-        if self.key == (drawing.version(), visible):
+        sheet = flat.sheet(self.scene) if flat.windows() else {}
+        key = (drawing.version(), visible, flat.version() if sheet else None)
+        if self.key == key:
             return
-        self.key = (drawing.version(), visible)
+        self.key = key
         props = self.scene.stitcher
         joined = {
             r.segment_id
@@ -90,28 +112,45 @@ class Picker:
             for g in (p.group_a, p.group_b) for r in g
         }
         starts, ends, self.owner = [], [], []
+        flat_starts, flat_ends = [], []
+        nowhere = np.full((0, 3), np.nan)
+
+        def on_sheet(name, indices):
+            garment = sheet.get(name)
+            return garment.line(indices) if garment else np.full((len(indices), 3), np.nan)
+
         self.arcs = {}
         for seg in props.seam_segments:
             if seg.segment_id in joined or seg.object_name not in visible:
                 continue
-            pts = np.array([tuple(v.world_co) for v in seg.vertices if v.vertex_index >= 0])
+            refs = [v for v in seg.vertices if v.vertex_index >= 0]
+            pts = np.array([tuple(v.world_co) for v in refs])
             if len(pts) < 2:
                 continue
+            laid = on_sheet(seg.object_name, [v.vertex_index for v in refs])
+            flat_starts.append(laid[:-1])
+            flat_ends.append(laid[1:])
             starts.append(pts[:-1])
             ends.append(pts[1:])
             self.arcs[seg.segment_id] = np.r_[0, np.cumsum(np.linalg.norm(np.diff(pts, axis=0), axis=1))]
             self.owner += [(seg.segment_id, k) for k in range(len(pts) - 1)]
         blank = [np.zeros((0, 3))]
         self.edges = np.concatenate(starts or blank), np.concatenate(ends or blank)
+        self.flat_edges = np.concatenate(flat_starts or [nowhere]), np.concatenate(flat_ends or [nowhere])
 
         self.outlines = {k: o for k, o in all_outlines(props).items() if k[0] in visible}
         starts, ends, self.edge_of = [], [], []
+        flat_starts, flat_ends = [], []
         for key, o in self.outlines.items():
             pts = np.array(o.points)
+            o.flat = on_sheet(key[0], o.indices)
+            flat_starts.append(o.flat if o.closed else o.flat[:-1])
+            flat_ends.append(np.roll(o.flat, -1, axis=0) if o.closed else o.flat[1:])
             starts.append(pts if o.closed else pts[:-1])
             ends.append(np.roll(pts, -1, axis=0) if o.closed else pts[1:])
             self.edge_of += [(key, i) for i in range(len(starts[-1]))]
         self.outline_edges = np.concatenate(starts or blank), np.concatenate(ends or blank)
+        self.flat_outline_edges = np.concatenate(flat_starts or [nowhere]), np.concatenate(flat_ends or [nowhere])
 
         # Places worth snapping to: segment points and the ends of seams.
         paired = drawing.paired_segments(self.scene)
@@ -127,7 +166,7 @@ class Picker:
     def segment_at(self, view, radius=PICK_RADIUS):
         """(segment id, share along it) under the mouse, or None."""
         self.refresh()
-        dist, t, depth = _closest(view, *self.edges)
+        dist, t, depth = _closest(view, *(self.flat_edges if view.flat else self.edges))
         hit = _front(dist, depth, radius)
         if hit is None:
             return None
@@ -145,7 +184,7 @@ class Picker:
         ``key`` limits the search to one outline.
         """
         self.refresh()
-        dist, t, depth = _closest(view, *self.outline_edges)
+        dist, t, depth = _closest(view, *(self.flat_outline_edges if view.flat else self.outline_edges))
         if key is not None:
             dist = np.where([k == key for k, _i in self.edge_of], dist, np.inf)
         hit = _front(dist, depth, radius)
@@ -158,7 +197,7 @@ class Picker:
             region, rv3d, mouse = view
             px, _z = project(
                 rv3d.perspective_matrix, region.width, region.height,
-                [o.points[k] for k in self.snaps[found]],
+                [(o.flat if view.flat else o.points)[k] for k in self.snaps[found]],
             )
             away = np.nan_to_num(np.linalg.norm(px - np.array(mouse), axis=1), nan=np.inf)
             if away.min() < SNAP_RADIUS:
@@ -167,7 +206,12 @@ class Picker:
 
 
 def pixels_from(view, point):
+    """Distance on screen from the mouse to a ``flat.Spot`` (or, in 3D, any point)."""
     region, rv3d, mouse = view
+    if view.flat:
+        point = getattr(point, "flat", None)
+        if point is None:
+            return float("inf")
     px, _z = project(rv3d.perspective_matrix, region.width, region.height, [tuple(point)])
     gap = float(np.linalg.norm(px[0] - np.array(mouse)))
     return gap if np.isfinite(gap) else float("inf")
@@ -186,4 +230,7 @@ def segment_points(props, segment_id):
     from .properties import resolve_segment_ref
 
     seg = resolve_segment_ref(props, segment_id)
-    return [tuple(v.world_co) for v in seg.vertices] if seg else []
+    if not seg:
+        return flat.Line()
+    return flat.line_of(seg.object_name, [v.vertex_index for v in seg.vertices],
+                        [tuple(v.world_co) for v in seg.vertices])

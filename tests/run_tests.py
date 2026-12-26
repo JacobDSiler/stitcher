@@ -21,7 +21,7 @@ import stitcher  # noqa: E402
 
 stitcher.register()
 
-from stitcher import detection, drawing, identity, outline, picking, properties, stitching  # noqa: E402
+from stitcher import detection, drawing, flat, identity, outline, picking, properties, stitching  # noqa: E402
 from stitcher.operators import edit_sewing, magic_run, toggle_point  # noqa: E402
 
 
@@ -331,7 +331,7 @@ class Sewing(Case):
             perspective_matrix = np.diag([0.5, 0.5, 0.5, 1.0])
             width = height = 400
 
-        view = lambda x, y: (View, View, ((x * 0.5 + 1) * 200, (y * 0.5 + 1) * 200))
+        view = lambda x, y: picking.View(View, View, ((x * 0.5 + 1) * 200, (y * 0.5 + 1) * 200))
         self.assertEqual(picker.segment(view(1.02, 0.4)), segment_at(x=1.0))
         self.assertEqual(picker.segment(view(0.4, -0.02)), segment_at(y=0.0))
         self.assertIsNone(picker.segment(view(0.5, 0.5)))
@@ -910,6 +910,113 @@ class ExactProject(Case):
         self.assertAlmostEqual(size[0], 0.1)
         self.assertAlmostEqual(size[1], 0.05)
         self.assertEqual(self.obj.data.uv_layers.active.name, "UVMap")
+
+
+class PatternSheet(Case):
+    """The 2D window's idea of where things are."""
+
+    def setUp(self):
+        super().setUp()
+        path = fake_md.write_shirt(os.path.join(tempfile.mkdtemp(), "shirt.zprj"))
+        flat.forget()
+        bpy.ops.stitcher.import_md("EXEC_DEFAULT", filepath=path)
+        self.obj = bpy.context.view_layer.objects.active
+
+    def garment(self):
+        return flat.sheet(self.scene)[self.obj.name]
+
+    def length(self, points, unit):
+        return float(np.linalg.norm(np.diff(points[:, :2], axis=0), axis=1).sum() * unit)
+
+    def check_lengths(self):
+        g = self.garment()
+        for seg in self.props.seam_segments:
+            line = g.line([v.vertex_index for v in seg.vertices])
+            if np.isfinite(line).all() and seg.total_length > 0.05:
+                self.assertAlmostEqual(self.length(line, g.unit), seg.total_length, delta=0.01 * seg.total_length + 0.002)
+
+    def test_everything_fits_on_the_sheet_at_true_size(self):
+        g = self.garment()
+        self.assertEqual(g.names, ["Front", "Back", "Patch"])
+        spots = g.on_sheet(np.arange(len(g.owner)))
+        self.assertGreaterEqual(spots.min(), -1e-6)
+        self.assertLessEqual(spots.max(), 1 + 1e-6)
+        self.check_lengths()
+
+    def test_joined_seams_keep_a_place_on_each_pattern(self):
+        whole = self.garment().outline_edges().shape[0]
+        bpy.ops.stitcher.one_click_sew()
+        g = self.garment()
+        self.assertIsNotNone(g.places_first)
+        # The patch's corner triangle now is the front's own, which opens three edges
+        self.assertLessEqual(abs(g.outline_edges().shape[0] - whole), 3)
+        pairs = [p for p in self.scene.sew_pairs if p.is_sewn]
+        self.assertEqual(len(pairs), 3)
+        for pair in pairs:
+            seg = properties.resolve_segment_ref(self.props, pair.group_a[0].segment_id)
+            runs = g.runs([v.vertex_index for v in seg.vertices])
+            self.assertEqual(len({int(g.owner[r[0]]) for r in runs}), 2)
+        shared = np.bincount(g.place_of)
+        self.assertEqual((shared == 3).sum() + (shared == 2).sum(), 36)
+
+    def test_moving_and_turning_only_changes_the_sheet(self):
+        g = self.garment()
+        uv = np.empty(len(self.obj.data.loops) * 2, np.float32)
+        self.obj.data.uv_layers["UVMap"].data.foreach_get("uv", uv)
+        corner = g.tris[np.nonzero(g.tri_owner == 2)[0][0]]
+        middle = g.on_sheet(corner).mean(0)
+        self.assertEqual(g.at(middle), 2)
+        g.places[2] = (5.0, 0.0, 1.0)
+        g.write_places(self.obj)
+        flat.forget()
+        g = self.garment()
+        self.assertNotEqual(g.at(middle), 2)
+        self.assertEqual(g.at(g.on_sheet(corner).mean(0)), 2)
+        self.check_lengths()
+        after = np.empty_like(uv)
+        self.obj.data.uv_layers["UVMap"].data.foreach_get("uv", after)
+        self.assertTrue((uv == after).all())
+
+    def test_picking_on_the_sheet(self):
+        class Region:
+            width = height = 1000
+
+            class view2d:
+                region_to_view = staticmethod(lambda x, y: (x / 1000, y / 1000))
+
+        g = self.garment()
+        picker = picking.Picker(self.scene)
+        windows, flat.windows = flat.windows, lambda: [None]
+        try:
+            for seg in self.props.seam_segments:
+                if seg.total_length < 0.1 or seg.loop_id < 0:
+                    continue
+                line = g.line([v.vertex_index for v in seg.vertices])
+                spot = line[len(line) // 2, :2] * 1000
+                view = picking.View(Region, flat.FlatView(Region), tuple(spot))
+                self.assertTrue(view.flat)
+                found, share = picker.segment_at(view)
+                hit = properties.resolve_segment_ref(self.props, found)
+                near = g.line([v.vertex_index for v in hit.vertices])[:, :2] * 1000
+                self.assertLess(np.linalg.norm(near - spot, axis=1).min(), 1.0)
+                o, position = picker.place(view)
+                placed = o.spot(position)
+                self.assertLess(np.linalg.norm(placed.flat[:2] * 1000 - spot), 1.0)
+                self.assertLess(picking.pixels_from(view, placed), 1.0)
+        finally:
+            flat.windows = windows
+
+    def test_any_mesh_with_uvs(self):
+        bpy.data.objects.remove(self.obj)
+        properties.clear_all(self.scene)
+        obj = grid("Sheet", 4, 4, size=(0.5, 0.5))
+        for loop in obj.data.uv_layers[0].data:
+            loop.uv *= 0.1
+        self.assertFalse(flat.is_garment(obj))
+        select(obj)
+        bpy.ops.stitcher.detect_boundaries()
+        g = flat.sheet(self.scene)["Sheet"]
+        self.assertAlmostEqual(float((g.high - g.low)[0][0]), 0.5, 3)
 
 
 class GameReady(Case):

@@ -172,3 +172,5 @@ def show(context):
         for area in window.screen.areas:
             if area.type == "VIEW_3D" and area.spaces.active.shading.type in {"SOLID", "WIREFRAME"}:
                 area.spaces.active.shading.type = "MATERIAL"
+                # Dotted lines from every button to its garment
+                area.spaces.active.overlay.show_relationship_lines = False

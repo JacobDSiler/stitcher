@@ -1,6 +1,7 @@
 import bpy
 from .reg import safe_register_classes, safe_unregister_classes
 
+from . import flat
 from .drawing import _seam_color_name, paired_segments
 from .properties import resolve_segment_ref, get_seam_points_for_loop
 from .stitching import length_ratio
@@ -25,6 +26,8 @@ class STITCHER_PT_main(bpy.types.Panel):
         row = layout.row()
         row.scale_y = 1.4
         row.operator("stitcher.whole_garment", icon="CHECKMARK")
+
+        layout.operator("stitcher.pattern_window", icon="UV", depress=bool(flat.windows()))
 
         # Imports still being read
         from .operators.import_md import draw_jobs
