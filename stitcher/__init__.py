@@ -8,11 +8,24 @@ bl_info = {
     "category": "Mesh",
 }
 
+import sys
+
+# "Reload Scripts" re-runs only this file, so drop the submodules first:
+# otherwise Blender keeps running the old code after a file changes.
+for _name in [n for n in sys.modules if n.startswith(__name__ + ".")]:
+    del sys.modules[_name]
+
 import bpy
-from . import properties, detection, identity, matching, stitching, operators, pairing_ops, panels, drawing
+
+from . import detection, drawing, identity, matching, operators, pairing_ops, panels, properties, stitching
 from .data import sew_pairs as data_sew_pairs
-from .operators import sew_free, sew_group, edit_sewing, free_sewing, export_pdf, import_md, magic_run, retopo
 from .drawing import sew_indicators
+from .operators import edit_sewing, free_sewing, import_md, magic_run, retopo, sew_free, sew_group
+
+_MODULES = (
+    operators, pairing_ops, sew_free, sew_group, edit_sewing, free_sewing,
+    panels, import_md, magic_run, retopo,
+)
 
 
 def _depsgraph_update_handler(scene, depsgraph):
@@ -23,9 +36,9 @@ def _depsgraph_update_handler(scene, depsgraph):
     read-only on meshes — safe inside a depsgraph callback. Transform-only
     updates skip the uid-map rebuild for speed.
     """
-    props = scene.stitcher
+    props = getattr(scene, "stitcher", None)
 
-    if not props.has_detection_data:
+    if props is None or not props.has_detection_data:
         return
 
     tracked_names = {ob.object_name for ob in props.object_boundaries}
@@ -36,7 +49,9 @@ def _depsgraph_update_handler(scene, depsgraph):
     to_refresh = {}  # name -> geometry_changed (bool)
     for update in depsgraph.updates:
         uid_data = update.id
-        name = getattr(uid_data, "name", None)
+        if not isinstance(uid_data, bpy.types.Object):
+            continue
+        name = uid_data.name
         if name not in tracked_names:
             continue
         geometry = bool(getattr(update, "is_updated_geometry", True))
@@ -73,17 +88,8 @@ def register():
         type=data_sew_pairs.STITCHER_SewPair
     )
 
-    operators.register()
-    pairing_ops.register()
-    sew_free.register()
-    sew_group.register()
-    edit_sewing.register()
-    free_sewing.register()
-    panels.register()
-    export_pdf.register()
-    import_md.register()
-    magic_run.register()
-    retopo.register()
+    for module in _MODULES:
+        module.register()
     drawing.register_draw_handler()
     sew_indicators.register_draw_handler()
     if _depsgraph_update_handler not in bpy.app.handlers.depsgraph_update_post:
@@ -103,17 +109,8 @@ def unregister():
     _try(lambda: bpy.app.handlers.depsgraph_update_post.remove(_depsgraph_update_handler))
     _try(sew_indicators.unregister_draw_handler)
     _try(drawing.unregister_draw_handler)
-    _try(retopo.unregister)
-    _try(magic_run.unregister)
-    _try(import_md.unregister)
-    _try(export_pdf.unregister)
-    _try(panels.unregister)
-    _try(free_sewing.unregister)
-    _try(edit_sewing.unregister)
-    _try(sew_group.unregister)
-    _try(sew_free.unregister)
-    _try(pairing_ops.unregister)
-    _try(operators.unregister)
+    for module in reversed(_MODULES):
+        _try(module.unregister)
 
     def _del_scene_props():
         if hasattr(bpy.types.Scene, "sew_pairs"):

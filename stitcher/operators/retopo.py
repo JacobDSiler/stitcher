@@ -681,8 +681,16 @@ def _stitch_seam_pair(sid_a, sid_b, reversed_flag,
     idx_a = [vi for _, vi in verts_a]  # already sorted by _extract_seam_boundary_verts
     idx_b = [vi for _, vi in verts_b]
 
-    # Respect the is_reversed flag from the sew pair
-    if reversed_flag:
+    # The grid sides are sorted by rising U or V, while is_reversed is in the
+    # order the segments store their vertices. Convert between the two.
+    def _runs_backwards(uvs, edge_key):
+        axis = 1 if edge_key in ("u_min", "u_max") else 0
+        return uvs[-1][axis] < uvs[0][axis]
+
+    flip = (bool(reversed_flag)
+            ^ _runs_backwards(uvs_a, edge_key_a)
+            ^ _runs_backwards(uvs_b, edge_key_b))
+    if flip:
         idx_b = list(reversed(idx_b))
 
     # Trim to the shorter side (they should match from the density step, but

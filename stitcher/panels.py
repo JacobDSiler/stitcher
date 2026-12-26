@@ -3,6 +3,7 @@ from .reg import safe_register_classes, safe_unregister_classes
 
 from .drawing import BOUNDARY_COLORS, SEAM_COLORS, _seam_color_name
 from .properties import resolve_segment_ref, get_seam_points_for_loop
+from .stitching import length_ratio
 
 
 class STITCHER_PT_main(bpy.types.Panel):
@@ -146,7 +147,7 @@ class STITCHER_PT_seam_points(bpy.types.Panel):
 
 
 class STITCHER_PT_pairs(bpy.types.Panel):
-    """Paired seams and per-pair stitching controls."""
+    """Every sewing, with buttons for one at a time."""
 
     bl_label = "Sewing"
     bl_idname = "STITCHER_PT_pairs"
@@ -154,47 +155,30 @@ class STITCHER_PT_pairs(bpy.types.Panel):
     bl_space_type = "VIEW_3D"
     bl_region_type = "UI"
     bl_category = "Stitcher"
+    bl_options = {"DEFAULT_CLOSED"}
+
+    MAX_ROWS = 30
 
     @classmethod
     def poll(cls, context):
-        return len(context.scene.stitcher.seam_pairs) > 0
+        return len(context.scene.sew_pairs) > 0
 
     def draw(self, context):
         layout = self.layout
         props = context.scene.stitcher
-
-        # Batch sew
-        row = layout.row(align=True)
-        row.operator("stitcher.stitch_all", text="Sew All", icon="MOD_SHRINKWRAP")
-
-        layout.separator()
-
-        # Pair list
-        for i, pair in enumerate(props.seam_pairs):
-            box = layout.box()
-
-            seg_a = resolve_segment_ref(props, pair.segment_a_id)
-            seg_b = resolve_segment_ref(props, pair.segment_b_id)
-
-            if seg_a and seg_b:
-                col_a = _seam_color_name(seg_a.color_index)
-                col_b = _seam_color_name(seg_b.color_index)
-                label = f"S{pair.segment_a_id} ({col_a}) <-> S{pair.segment_b_id} ({col_b})"
-            else:
-                label = f"S{pair.segment_a_id} <-> S{pair.segment_b_id}"
-
-            status_icon = "CHECKMARK" if pair.is_stitched else "LINK_BLEND"
-
-            row = box.row()
-            row.label(text=label, icon=status_icon)
-
-            if not pair.is_stitched:
-                row = box.row(align=True)
-                row.label(text=f"{pair.length_ratio:.0%} match")
-                op = row.operator("stitcher.stitch_pair", text="Sew", icon="MOD_SHRINKWRAP")
-                op.pair_index = i
-                op = row.operator("stitcher.unpair", text="", icon="X")
-                op.pair_index = i
+        waiting = [(i, p) for i, p in enumerate(context.scene.sew_pairs) if not p.is_sewn]
+        if not waiting:
+            layout.label(text="All sewn", icon="CHECKMARK")
+        for i, pair in waiting[: self.MAX_ROWS]:
+            first = resolve_segment_ref(props, pair.group_a[0].segment_id)
+            color = _seam_color_name(first.color_index) if first else "?"
+            row = layout.row(align=True)
+            row.label(text=f"{i + 1}. {color}, {length_ratio(props, pair):.0%} match")
+            row.operator("stitcher.stitch_pair", text="Sew").pair_index = i
+            row.operator("stitcher.flip_pair", text="", icon="ARROW_LEFTRIGHT").pair_index = i
+            row.operator("stitcher.unpair", text="", icon="X").pair_index = i
+        if len(waiting) > self.MAX_ROWS:
+            layout.label(text=f"And {len(waiting) - self.MAX_ROWS} more")
 
 
 # NOTE: the legacy "Auto Sew (Advanced)" panel (Auto-Pair + legacy Sew All,
@@ -301,6 +285,7 @@ class STITCHER_PT_display(bpy.types.Panel):
     def draw(self, context):
         layout = self.layout
         props = context.scene.stitcher
+        layout.prop(props, "show_overlays")
         layout.prop(props, "show_boundaries")
         layout.prop(props, "show_seams")
         layout.prop(props, "show_seam_points")
@@ -397,6 +382,7 @@ class STITCHER_PT_retopo(bpy.types.Panel):
 classes = (
     STITCHER_PT_main,
     STITCHER_PT_seam_points,
+    STITCHER_PT_pairs,
     STITCHER_PT_auto_sew_settings,
     STITCHER_PT_seam_list,
     STITCHER_PT_display,
