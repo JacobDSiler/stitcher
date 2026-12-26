@@ -79,7 +79,7 @@ class STITCHER_SeamPair(bpy.types.PropertyGroup):
 class STITCHER_SceneProps(bpy.types.PropertyGroup):
     md_project_path: StringProperty(
         name="MD Project",
-        description="The .zprj or .zpac file this garment came from",
+        description="Used for garments that have no project file of their own",
         subtype="FILE_PATH",
     )
     has_detection_data: BoolProperty()
@@ -217,6 +217,60 @@ def refresh_object_caches(props, obj, update_indices=True):
     drawing.tag_dirty()
 
 
+def tracked_names(props):
+    return {b.object_name for b in props.object_boundaries}
+
+
+def follow_renames(scene):
+    """Keep seams attached to objects the user has renamed.
+
+    Each tracked object remembers the name its seams are filed under. A
+    duplicate remembers it too, but then the original still has the name.
+    """
+    props = scene.stitcher
+    for name in tracked_names(props):
+        if scene.objects.get(name) is not None:
+            continue
+        for obj in scene.objects:
+            if obj.get("stitcher_name") == name:
+                for group in (props.object_boundaries, props.seam_points, props.seam_segments):
+                    for item in group:
+                        if item.object_name == name:
+                            item.object_name = obj.name
+                obj["stitcher_name"] = obj.name
+                break
+
+
+def clear_objects(scene, names):
+    """Forget the outlines, segments and sewings of these objects only."""
+    props = scene.stitcher
+    names = set(names)
+    gone = {s.segment_id for s in props.seam_segments if s.object_name in names}
+    for i in reversed(range(len(scene.sew_pairs))):
+        pair = scene.sew_pairs[i]
+        if any(r.segment_id in gone for g in (pair.group_a, pair.group_b) for r in g):
+            scene.sew_pairs.remove(i)
+    for group in (props.object_boundaries, props.seam_points, props.seam_segments):
+        for i in reversed(range(len(group))):
+            if group[i].object_name in names:
+                group.remove(i)
+    if props.pair_first_segment in gone:
+        props.pair_first_segment = -1
+    props.has_detection_data = len(props.object_boundaries) > 0
+    from . import drawing
+
+    drawing.tag_dirty()
+
+
+def pairs_of(scene, obj):
+    """Sewings that involve this object."""
+    mine = {s.segment_id for s in scene.stitcher.seam_segments if s.object_name == obj.name}
+    return [
+        p for p in scene.sew_pairs
+        if any(r.segment_id in mine for g in (p.group_a, p.group_b) for r in g)
+    ]
+
+
 def clear_all(scene):
     props = scene.stitcher
     props.object_boundaries.clear()
@@ -246,9 +300,16 @@ classes = (
 def register():
     safe_register_classes(classes)
     bpy.types.Scene.stitcher = PointerProperty(type=STITCHER_SceneProps)
+    bpy.types.Object.stitcher_md_project = StringProperty(
+        name="MD Project",
+        description="The .zprj or .zpac file this garment's seams are read from",
+        subtype="FILE_PATH",
+    )
 
 
 def unregister():
     if hasattr(bpy.types.Scene, "stitcher"):
         del bpy.types.Scene.stitcher
+    if hasattr(bpy.types.Object, "stitcher_md_project"):
+        del bpy.types.Object.stitcher_md_project
     safe_unregister_classes(classes)

@@ -32,18 +32,20 @@ class STITCHER_PT_main(bpy.types.Panel):
         import os as _os
         from . import md_link as _md
 
-        box = layout.box()
-        explicit = bpy.path.abspath(props.md_project_path) if props.md_project_path else ""
-        if explicit and _os.path.isfile(explicit):
-            box.label(text=f"MD: {_os.path.basename(explicit)}", icon="CHECKMARK")
-        else:
-            auto = _md.find_md_project(bpy.data.filepath)
-            if auto:
-                box.label(text=f"MD (auto): {_os.path.basename(auto)}", icon="CHECKMARK")
+        obj = context.active_object
+        if obj is not None and obj.type == "MESH":
+            box = layout.box()
+            box.label(text=obj.name, icon="MOD_CLOTH")
+            own = obj.stitcher_md_project
+            path = own or props.md_project_path or _md.find_md_project(bpy.data.filepath) or ""
+            name = _os.path.basename(bpy.path.abspath(path)) if path else ""
+            if not path:
+                box.label(text="No MD project linked", icon="INFO")
+            elif _os.path.isfile(bpy.path.abspath(path)):
+                box.label(text=name if own else f"{name} (shared)", icon="CHECKMARK")
             else:
-                box.label(text="No MD project found", icon="ERROR")
-                box.label(text="Geometric inference — less accurate")
-        box.prop(props, "md_project_path", text="")
+                box.label(text=f"Missing: {name}", icon="ERROR")
+            box.prop(obj, "stitcher_md_project", text="")
 
         layout.separator()
 

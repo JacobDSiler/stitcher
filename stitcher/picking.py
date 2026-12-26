@@ -79,9 +79,10 @@ class Picker:
         self.key = None
 
     def refresh(self):
-        if self.key == drawing.version():
+        visible = drawing.visible_objects(self.scene)
+        if self.key == (drawing.version(), visible):
             return
-        self.key = drawing.version()
+        self.key = (drawing.version(), visible)
         props = self.scene.stitcher
         joined = {
             r.segment_id
@@ -91,7 +92,7 @@ class Picker:
         starts, ends, self.owner = [], [], []
         self.arcs = {}
         for seg in props.seam_segments:
-            if seg.segment_id in joined:
+            if seg.segment_id in joined or seg.object_name not in visible:
                 continue
             pts = np.array([tuple(v.world_co) for v in seg.vertices if v.vertex_index >= 0])
             if len(pts) < 2:
@@ -103,7 +104,7 @@ class Picker:
         blank = [np.zeros((0, 3))]
         self.edges = np.concatenate(starts or blank), np.concatenate(ends or blank)
 
-        self.outlines = all_outlines(props)
+        self.outlines = {k: o for k, o in all_outlines(props).items() if k[0] in visible}
         starts, ends, self.edge_of = [], [], []
         for key, o in self.outlines.items():
             pts = np.array(o.points)

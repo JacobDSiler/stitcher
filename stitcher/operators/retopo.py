@@ -345,6 +345,8 @@ def _build_seam_index(context, obj):
     seg_uv_coords = {}
     for seg in props.seam_segments:
         seg_obj_name = getattr(seg, 'object_name', '')
+        if seg_obj_name and seg_obj_name != obj.name:
+            continue  # another garment's seam
         seg_obj = bpy.data.objects.get(seg_obj_name) if seg_obj_name else obj
         if seg_obj is None:
             seg_obj = obj
@@ -415,6 +417,8 @@ def _build_seam_index(context, obj):
 
     sew_pairs_full = []
     for pair in context.scene.sew_pairs:
+        if not any(r.segment_id in seg_uv_coords for r in pair.group_a):
+            continue
         reversed_flag = getattr(pair, 'is_reversed', False)
         for ea in pair.group_a:
             for eb in pair.group_b:

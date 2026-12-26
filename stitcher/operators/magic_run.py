@@ -14,12 +14,17 @@ from ..reg import safe_register_classes, safe_unregister_classes
 from . import leave_edit_mode, target_meshes
 
 
-def project_path(context):
-    explicit = context.scene.stitcher.md_project_path
-    if explicit:
-        path = bpy.path.abspath(explicit)
-        if os.path.isfile(path):
-            return path
+def project_path(context, obj):
+    """The MD project this garment came from.
+
+    An object that has its own project never borrows another garment's, even
+    if the file has since been moved.
+    """
+    own = obj.stitcher_md_project
+    for stored in (own,) if own else (context.scene.stitcher.md_project_path,):
+        if stored:
+            path = bpy.path.abspath(stored)
+            return path if os.path.isfile(path) else None
     return md_link.find_md_project(bpy.data.filepath)
 
 
@@ -80,7 +85,9 @@ def complete_runs(obj, pairs, mapped):
 def find_seams(context, obj):
     """Returns (runs, source, note); runs are (indices_a, indices_b)."""
     note = ""
-    path = project_path(context)
+    path = project_path(context, obj)
+    if path is None and obj.stitcher_md_project:
+        note = f"{os.path.basename(obj.stitcher_md_project)} was not found. "
     if path:
         name = os.path.basename(path)
         try:
@@ -120,8 +127,9 @@ def _record_seam_topology(context, obj, seam_uids, is_md, sewn=False):
     Seams are given by uid, so this works before and after welding.
     """
     scene, props = context.scene, context.scene.stitcher
-    props.seam_segments.clear()
-    scene.sew_pairs.clear()
+    for i in reversed(range(len(props.seam_segments))):
+        if props.seam_segments[i].object_name == obj.name:
+            props.seam_segments.remove(i)
     index_of = identity.index_map(obj)
     uids = identity.read_uids(obj)
     edges = set()
@@ -145,8 +153,8 @@ def _record_seam_topology(context, obj, seam_uids, is_md, sewn=False):
 def run(context, obj, mode):
     """Returns (stats or None, seam count, source, note)."""
     scene = context.scene
-    mine = {s.segment_id for s in scene.stitcher.seam_segments if s.object_name == obj.name}
-    waiting = [p for p in scene.sew_pairs if not p.is_sewn and p.group_a and p.group_a[0].segment_id in mine]
+    properties.follow_renames(scene)
+    waiting = [p for p in properties.pairs_of(scene, obj) if not p.is_sewn]
     if mode == "SEW" and any(p.is_md for p in waiting):
         # Already previewed: sew what is on screen, including any seams the
         # user has added, reversed or deleted since.
@@ -168,7 +176,7 @@ def run(context, obj, mode):
     if mode == "PREVIEW":
         return None, len(runs), source, note
 
-    stats = stitching.sew_pairs(context)
+    stats = stitching.sew_pairs(context, [p for p in properties.pairs_of(scene, obj) if not p.is_sewn])
     return stats, len(runs), source, note
 
 
@@ -212,7 +220,7 @@ class STITCHER_OT_magic_sew_run(bpy.types.Operator):
             self.report({"WARNING"}, f"Nothing to sew. {note}")
             return {"CANCELLED"}
         if stats is None:
-            self.report({"INFO"}, f"{note}. Press Magic Sew or Sew All to join them")
+            self.report({"INFO"}, f"{note}. Press Magic Sew to join them")
             return {"FINISHED"}
         good = source == "MD" and not (stats.failed or stats.refused or stats.too_far)
         self.report({"INFO"} if good else {"WARNING"}, f"{stats.message()}. {note}")

@@ -620,9 +620,9 @@ class MagicSew(Case):
     def test_without_a_project_file(self):
         obj = self.load()
         bpy.ops.stitcher.clear_boundaries()
-        self.props.md_project_path = ""
+        obj.stitcher_md_project = ""
         before = len(obj.data.vertices)
-        self.assertEqual(magic_run.project_path(bpy.context), None)
+        self.assertEqual(magic_run.project_path(bpy.context, obj), None)
         self.assertEqual(bpy.ops.stitcher.one_click_sew(), {"FINISHED"})
         self.check_tube(obj, before)
         self.assertFalse(self.scene.sew_pairs[0].is_md)
@@ -649,6 +649,113 @@ class MagicSew(Case):
         longest = max((quads.data.vertices[a].co - quads.data.vertices[b].co).length
                       for a, b in (e.vertices for e in quads.data.edges))
         self.assertLess(longest, 0.15)  # a twisted seam would stretch across
+
+
+class SeveralGarments(Case):
+    """Every import is its own object with its own project and seams."""
+
+    def load(self, name, **size):
+        path = fake_md.write(os.path.join(tempfile.mkdtemp(), name + ".zprj"), **size)
+        self.assertEqual(bpy.ops.stitcher.import_md(filepath=path), {"FINISHED"})
+        obj = bpy.context.view_layer.objects.active
+        bpy.ops.stitcher.magic_sew_run(mode="PREVIEW")
+        return obj, path
+
+    def seams(self, obj):
+        return [len(properties.resolve_segment_ref(self.props, p.group_a[0].segment_id).vertices)
+                for p in properties.pairs_of(self.scene, obj)]
+
+    def test_the_last_file_is_not_remembered(self):
+        """The bug: the dialog was skipped and the previous file came in again."""
+        self.load("first")
+        last = bpy.context.window_manager.operator_properties_last("stitcher.import_md")
+        self.assertFalse(last is not None and last.filepath)
+        self.assertTrue(bpy.ops.stitcher.import_md.get_rna_type().properties["filepath"].is_skip_save)
+
+    def test_second_import_leaves_the_first_alone(self):
+        shirt, shirt_path = self.load("shirt", columns=8, rows=12)
+        coat, coat_path = self.load("coat", columns=6, rows=20)
+        self.assertNotEqual(shirt.name, coat.name)
+        self.assertEqual(shirt.stitcher_md_project, shirt_path)
+        self.assertEqual(coat.stitcher_md_project, coat_path)
+        self.assertEqual(bpy.context.selected_objects, [coat])
+        self.assertEqual(self.seams(shirt), [13, 13])
+        self.assertEqual(self.seams(coat), [21, 21])
+
+        # Sewing one does not touch the other.
+        count = len(shirt.data.vertices)
+        bpy.ops.stitcher.one_click_sew()
+        self.assertEqual(len(detection.boundary_loops(coat)), 2)
+        self.assertEqual(len(shirt.data.vertices), count)
+        self.assertFalse(any(p.is_sewn for p in properties.pairs_of(self.scene, shirt)))
+
+        # Then the first, from its own file, in any order.
+        select(shirt)
+        bpy.ops.stitcher.one_click_sew()
+        self.assertEqual(len(shirt.data.vertices), count - 26)
+        self.assertTrue(all(p.is_sewn for p in self.scene.sew_pairs))
+
+        for garment, rows in ((shirt, 12), (coat, 20)):
+            select(garment)
+            bpy.ops.stitcher.retopo_from_seams()
+            quads = bpy.data.objects[garment.name + "_retopo"]
+            self.assertEqual(len(detection.boundary_loops(quads)), 2)
+
+    def test_same_file_twice(self):
+        path = fake_md.write(os.path.join(tempfile.mkdtemp(), "tube.zprj"))
+        for _ in range(2):
+            bpy.ops.stitcher.import_md(filepath=path)
+            bpy.ops.stitcher.magic_sew_run(mode="PREVIEW")
+        self.assertEqual({o.name for o in self.scene.objects}, {"tube", "tube.001"})
+        self.assertEqual(len(self.scene.sew_pairs), 4)
+
+    def test_clearing_one_keeps_the_other(self):
+        shirt, _ = self.load("shirt")
+        coat, _ = self.load("coat")
+        bpy.ops.stitcher.clear_boundaries()
+        self.assertEqual(self.seams(coat), [])
+        self.assertEqual(len(self.seams(shirt)), 2)
+
+    def test_renaming_keeps_the_seams(self):
+        shirt, _ = self.load("shirt")
+        shirt.name = "Fletcher Shirt"
+        select(shirt)
+        bpy.ops.stitcher.one_click_sew()
+        self.assertEqual(len(detection.boundary_loops(shirt)), 2)
+        self.assertEqual(len(self.seams(shirt)), 2)
+
+    def test_deleting_one(self):
+        shirt, _ = self.load("shirt")
+        bpy.data.objects.remove(shirt)
+        coat, _ = self.load("coat")
+        self.assertEqual(properties.tracked_names(self.props), {"coat"})
+        self.assertEqual(len(self.scene.sew_pairs), 2)
+
+    def test_hidden_garments_are_not_picked(self):
+        shirt, _ = self.load("shirt")
+        self.load("coat")
+        shirt.hide_set(True)
+        self.assertEqual(drawing.visible_objects(self.scene), {"coat"})
+        picker = picking.Picker(self.scene)
+        picker.refresh()
+        self.assertEqual({key[0] for key in picker.outlines}, {"coat"})
+
+    def test_missing_project_does_not_borrow_another(self):
+        shirt, _ = self.load("shirt")
+        coat, path = self.load("coat")
+        os.remove(path)
+        self.assertIsNone(magic_run.project_path(bpy.context, coat))
+
+    def test_duplicate_gets_its_own_seams(self):
+        shirt, _ = self.load("shirt")
+        copy = shirt.copy()
+        copy.data = shirt.data.copy()
+        self.scene.collection.objects.link(copy)
+        select(copy)
+        bpy.ops.stitcher.one_click_sew()
+        self.assertEqual(len(detection.boundary_loops(copy)), 2)
+        self.assertEqual(len(self.seams(shirt)), 2)
+        self.assertFalse(any(p.is_sewn for p in properties.pairs_of(self.scene, shirt)))
 
 
 class Handler(Case):

@@ -346,6 +346,7 @@ def sew_pairs(context, pairs=None):
     """Weld the given sewings (default: every one not yet sewn)."""
     scene = context.scene
     props = scene.stitcher
+    properties.follow_renames(scene)
     if pairs is None:
         pairs = [p for p in scene.sew_pairs if not p.is_sewn]
     stats = Stats()

@@ -18,6 +18,13 @@ def target_meshes(context):
     return objects
 
 
+def selected_garments(context):
+    """Selected objects that already have outlines."""
+    properties.follow_renames(context.scene)
+    known = properties.tracked_names(context.scene.stitcher)
+    return [o for o in target_meshes(context) if o.name in known]
+
+
 def leave_edit_mode(context):
     if context.mode != "OBJECT" and context.active_object is not None:
         bpy.ops.object.mode_set(mode="OBJECT")
@@ -46,14 +53,18 @@ class STITCHER_OT_detect_boundaries(bpy.types.Operator):
 
 
 class STITCHER_OT_clear_boundaries(bpy.types.Operator):
-    """Forget all outlines, segments and sewings. The mesh is not changed"""
+    """Forget the seams of the selected garments, or of all if none is selected. The mesh is not changed"""
 
     bl_idname = "stitcher.clear_boundaries"
     bl_label = "Clear"
     bl_options = {"REGISTER", "UNDO"}
 
     def execute(self, context):
-        properties.clear_all(context.scene)
+        chosen = selected_garments(context)
+        if chosen:
+            properties.clear_objects(context.scene, [o.name for o in chosen])
+        else:
+            properties.clear_all(context.scene)
         return {"FINISHED"}
 
 
@@ -70,7 +81,7 @@ class STITCHER_OT_auto_detect_seam_points(bpy.types.Operator):
 
     def execute(self, context):
         leave_edit_mode(context)
-        detection.find_corners(context)
+        detection.find_corners(context, selected_garments(context) or None)
         props = context.scene.stitcher
         self.report({"INFO"}, f"{len(props.seam_points)} points, {len(props.seam_segments)} segments")
         return {"FINISHED"}

@@ -2,7 +2,7 @@
 
 import bpy
 
-from . import SEAM_COLORS, draw_lines, draw_points, version
+from . import SEAM_COLORS, draw_lines, draw_points, version, visible_objects
 
 _handles = []
 _cache = {"key": None, "threads": []}
@@ -26,12 +26,13 @@ def clear_live():
         value.clear()
 
 
-def _build_threads(scene):
+def _build_threads(scene, visible):
     from ..stitching import oriented_groups
 
+    hidden = {s.segment_id for s in scene.stitcher.seam_segments if s.object_name not in visible}
     out = {}
     for pair in scene.sew_pairs:
-        if pair.is_sewn:
+        if pair.is_sewn or any(r.segment_id in hidden for g in (pair.group_a, pair.group_b) for r in g):
             continue
         sides = oriented_groups(scene.stitcher, pair)
         if sides is None:
@@ -110,9 +111,10 @@ def _draw():
     if props is None or not props.show_overlays:
         return
     if props.show_seams and len(scene.sew_pairs):
-        key = (version(), scene.name, len(scene.sew_pairs))
+        visible = visible_objects(scene)
+        key = (version(), scene.name, len(scene.sew_pairs), visible)
         if _cache["key"] != key:
-            _cache["threads"] = _build_threads(scene)
+            _cache["threads"] = _build_threads(scene, visible)
             _cache["key"] = key
         for color, (coords, starts) in _cache["threads"]:
             draw_lines(coords, (*color, 0.6 * props.overlay_opacity), 1.0)

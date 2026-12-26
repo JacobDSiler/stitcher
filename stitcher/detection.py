@@ -173,13 +173,18 @@ def add_point(props, object_name, loop_id, ref):
 
 
 def find_corners(context, objects=None):
-    """Put segment points at the corners of every outline."""
+    """Put segment points at the corners of ``objects`` (default: all)."""
     import bpy
 
     props = context.scene.stitcher
-    props.seam_points.clear()
+    names = properties.tracked_names(props) if objects is None else {o.name for o in objects}
+    for i in reversed(range(len(props.seam_points))):
+        if props.seam_points[i].object_name in names:
+            props.seam_points.remove(i)
     threshold = props.corner_angle_threshold
     for bounds in props.object_boundaries:
+        if bounds.object_name not in names:
+            continue
         obj = bpy.data.objects.get(bounds.object_name)
         if obj is None:
             continue
@@ -244,10 +249,16 @@ def rebuild_segments(scene):
 
 
 def detect_boundaries(context, objects):
-    """Start fresh: outlines, corners and segments for ``objects``."""
+    """Start fresh for ``objects``. Other garments keep their seams."""
     scene = context.scene
-    properties.clear_all(scene)
+    properties.follow_renames(scene)
+    names = {o.name for o in objects}
+    deleted = {n for n in properties.tracked_names(scene.stitcher) if scene.objects.get(n) is None}
+    properties.clear_objects(scene, names | deleted)
     identity.ensure_uids(scene, objects)
-    store_loops(scene, objects)
-    find_corners(context)
-    return sum(len(b.loops) for b in scene.stitcher.object_boundaries)
+    found = store_loops(scene, objects)
+    for obj in objects:
+        if found[obj.name]:
+            obj["stitcher_name"] = obj.name
+    find_corners(context, objects)
+    return sum(len(loops) for loops in found.values())

@@ -2,7 +2,7 @@
 
 import bpy
 
-from .. import detection, drawing
+from .. import detection, drawing, properties
 from ..drawing import sew_indicators
 from ..picking import Picker, segment_points, view_under_mouse
 
@@ -71,12 +71,15 @@ class ViewportTool:
         if context.mode != "OBJECT":
             bpy.ops.object.mode_set(mode="OBJECT")
         self.changed = False
-        if not len(context.scene.stitcher.object_boundaries):
-            meshes = [o for o in context.selected_objects if o.type == "MESH"]
-            if not detection.detect_boundaries(context, meshes):
-                self.report({"WARNING"}, "No open edges to sew on the selected objects")
-                return {"CANCELLED"}
+        # Pieces selected for the first time join in; the rest keep their seams.
+        properties.follow_renames(context.scene)
+        known = properties.tracked_names(context.scene.stitcher)
+        new = [o for o in context.selected_objects if o.type == "MESH" and o.name not in known]
+        if new and detection.detect_boundaries(context, new):
             self.changed = True
+        if not len(context.scene.stitcher.object_boundaries):
+            self.report({"WARNING"}, "No open edges to sew on the selected objects")
+            return {"CANCELLED"}
         self.picker = Picker(context.scene)
         self.view = None
         sew_indicators.clear_live()

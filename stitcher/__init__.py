@@ -45,6 +45,9 @@ def _depsgraph_update_handler(scene, depsgraph):
     if not tracked_names:
         return
 
+    if any(scene.objects.get(name) is None for name in tracked_names):
+        properties.follow_renames(scene)
+
     # Collect which tracked objects changed, and how
     to_refresh = {}  # name -> geometry_changed (bool)
     for update in depsgraph.updates:

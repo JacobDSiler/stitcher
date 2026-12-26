@@ -31,6 +31,17 @@ def paired_segments(scene):
     return {r.segment_id for p in scene.sew_pairs for g in (p.group_a, p.group_b) for r in g}
 
 
+def visible_objects(scene):
+    """Names of garments on screen. Hidden ones are not drawn or picked."""
+    layer = bpy.context.view_layer
+    names = set()
+    for bounds in scene.stitcher.object_boundaries:
+        obj = scene.objects.get(bounds.object_name)
+        if obj is not None and obj.visible_get(view_layer=layer):
+            names.add(obj.name)
+    return frozenset(names)
+
+
 def version():
     """Changes whenever stored segments or outlines change."""
     return _version
@@ -109,7 +120,7 @@ def draw_points(coords, color, size):
     gpu.state.blend_set("NONE")
 
 
-def _rebuild(props):
+def _rebuild(props, visible):
     import gpu
     from gpu_extras.batch import batch_for_shader
 
@@ -117,6 +128,8 @@ def _rebuild(props):
     if props.show_boundaries:
         k = 0
         for bounds in props.object_boundaries:
+            if bounds.object_name not in visible:
+                continue
             for loop in bounds.loops:
                 color = BOUNDARY_COLORS[k % len(BOUNDARY_COLORS)]
                 k += 1
@@ -126,6 +139,8 @@ def _rebuild(props):
         # As in MD: only sewn-together segments are coloured.
         paired = paired_segments(bpy.context.scene)
         for seg in props.seam_segments:
+            if seg.object_name not in visible:
+                continue
             sewn = seg.segment_id in paired
             color = SEAM_COLORS[seg.color_index % len(SEAM_COLORS)] if sewn else PLAIN_COLOR
             points = [tuple(v.world_co) for v in seg.vertices if v.vertex_index >= 0]
@@ -136,7 +151,8 @@ def _rebuild(props):
         for (color, scale), coords in lines.items() if coords
     ]
     _batches["points"] = (
-        [tuple(p.world_co) for p in props.seam_points] if props.show_seam_points else []
+        [tuple(p.world_co) for p in props.seam_points if p.object_name in visible]
+        if props.show_seam_points else []
     )
 
 
@@ -145,9 +161,10 @@ def _draw():
     props = getattr(bpy.context.scene, "stitcher", None)
     if props is None or not props.show_overlays or not props.has_detection_data:
         return
-    key = (_version, bpy.context.scene.name)
+    visible = visible_objects(bpy.context.scene)
+    key = (_version, bpy.context.scene.name, visible)
     if _built_version != key:
-        _rebuild(props)
+        _rebuild(props, visible)
         _built_version = key
     import gpu
 

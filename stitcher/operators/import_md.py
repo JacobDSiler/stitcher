@@ -12,7 +12,8 @@ Accepts either side of an MD export pair:
   project has no readable mesh, a sibling OBJ/FBX is used as a fallback.
 
 Either way the user ends up with the garment in the scene and
-``scene.stitcher.md_project_path`` pointing at the sewing truth.
+the object's ``stitcher_md_project`` pointing at the sewing truth. Every
+import makes a new object with its own project and seams.
 """
 
 import os
@@ -173,6 +174,10 @@ class STITCHER_OT_import_md(bpy.types.Operator, ImportHelper):
         # ImportHelper's default poll can silently reject with no active object.
         return True
 
+    # SKIP_SAVE: without it Blender fills in the last file imported, and
+    # invoke() below would import that again instead of asking.
+    filepath: StringProperty(subtype="FILE_PATH", options={"HIDDEN", "SKIP_SAVE"})
+
     filename_ext = ""
     filter_glob: StringProperty(
         default="*.zprj;*.zpac;*.obj;*.fbx",
@@ -213,6 +218,8 @@ class STITCHER_OT_import_md(bpy.types.Operator, ImportHelper):
 
         path = self.filepath
         low = path.lower()
+        if context.mode != "OBJECT":
+            bpy.ops.object.mode_set(mode="OBJECT")
 
         native = None
         if low.endswith(PROJECT_EXTS):
@@ -273,6 +280,8 @@ class STITCHER_OT_import_md(bpy.types.Operator, ImportHelper):
                 return {"CANCELLED"}
 
         new_objs = [o for o in context.scene.objects if o not in before]
+        for o in list(context.selected_objects):
+            o.select_set(False)
         for o in new_objs:
             o.select_set(True)
         meshes = [o for o in new_objs if o.type == "MESH"]
@@ -280,7 +289,6 @@ class STITCHER_OT_import_md(bpy.types.Operator, ImportHelper):
             context.view_layer.objects.active = meshes[0]
 
         # --- link the sewing truth ---
-        props = context.scene.stitcher
         seam_count = 0
         if project:
             try:
@@ -289,7 +297,8 @@ class STITCHER_OT_import_md(bpy.types.Operator, ImportHelper):
                 seam_count = 0
 
         if project and seam_count > 0:
-            props.md_project_path = project
+            for o in meshes:
+                o.stitcher_md_project = project
             self.report(
                 {"INFO"},
                 f"Imported {os.path.basename(mesh)} — MD sewing linked: "
@@ -304,7 +313,6 @@ class STITCHER_OT_import_md(bpy.types.Operator, ImportHelper):
             except Exception:
                 pass
         else:
-            props.md_project_path = ""
             self.report(
                 {"WARNING"},
                 f"Imported {os.path.basename(mesh)} — no MD project found "

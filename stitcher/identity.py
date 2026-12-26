@@ -57,8 +57,17 @@ def reserve(scene, count):
 def ensure_uids(scene, objects):
     """Give every vertex a unique uid, leaving existing good ones alone."""
     scene[_COUNTER] = max(int(scene.get(_COUNTER, 1)), _highest_uid() + 1)
-    seen = np.zeros(0, dtype=np.int32)
-    done = set()
+    # A duplicated garment starts with the original's uids and needs its own.
+    names = {o.name for o in objects}
+    others = [
+        read_uids(bpy.data.objects[b.object_name])
+        for b in scene.stitcher.object_boundaries
+        if b.object_name not in names and b.object_name in bpy.data.objects
+    ]
+    seen = np.concatenate([np.zeros(0, dtype=np.int32), *(u for u in others if u is not None)])
+    done = {bpy.data.objects[b.object_name].data.name
+            for b in scene.stitcher.object_boundaries
+            if b.object_name not in names and b.object_name in bpy.data.objects}
     for obj in objects:
         mesh = obj.data
         if mesh.name in done:
