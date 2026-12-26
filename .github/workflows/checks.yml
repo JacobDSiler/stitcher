@@ -1,0 +1,91 @@
+name: Checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  blender:
+    name: Blender ${{ matrix.blender }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        blender: ["4.0.2", "4.5.18", "5.3.1"]
+    steps:
+      - uses: actions/checkout@v4
+      - name: System libraries
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq libxrender1 libxxf86vm1 libxfixes3 libxi6 libxkbcommon0 libsm6 libgl1 libegl1
+      - uses: actions/cache@v4
+        id: cache
+        with:
+          path: ~/blender
+          key: blender-linux-${{ matrix.blender }}
+      - name: Download Blender
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          v=${{ matrix.blender }}
+          mkdir -p ~/blender
+          curl -fsSL --retry 3 "https://download.blender.org/release/Blender${v%.*}/blender-$v-linux-x64.tar.xz" | tar xJ -C ~/blender --strip-components=1
+      - name: Tests
+        run: ~/blender/blender -b --factory-startup --python-exit-code 1 --python tests/run_tests.py
+      - name: Install the zip and enable it
+        run: |
+          mkdir -p dist
+          git archive --format=zip -o dist/stitcher.zip HEAD stitcher
+          export BLENDER_USER_SCRIPTS=$RUNNER_TEMP/scripts
+          mkdir -p "$BLENDER_USER_SCRIPTS/addons"
+          unzip -q dist/stitcher.zip -d "$BLENDER_USER_SCRIPTS/addons"
+          ~/blender/blender -b --factory-startup --addons stitcher --python-exit-code 1 --python tests/check_installed.py
+      - uses: actions/upload-artifact@v4
+        if: matrix.blender == '4.0.2'
+        with:
+          name: stitcher-addon
+          path: dist/stitcher.zip
+
+  windows:
+    name: Windows link
+    runs-on: windows-latest
+    env:
+      BLENDER: 4.0.2
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        id: cache
+        with:
+          path: blender
+          key: blender-windows-4.0.2
+      - name: Download Blender
+        if: steps.cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          curl -fsSL --retry 3 -o b.zip "https://download.blender.org/release/Blender4.0/blender-$BLENDER-windows-x64.zip"
+          7z x b.zip -oblender -y > /dev/null
+      - name: Link, twice
+        shell: cmd
+        run: |
+          mkdir "%APPDATA%\Blender Foundation\Blender\4.0"
+          call link-to-blender.cmd || exit /b 1
+          call link-to-blender.cmd || exit /b 1
+          if not exist stitcher\__init__.py exit /b 1
+      - name: Blender loads it through the link
+        shell: cmd
+        run: |
+          blender\blender-%BLENDER%-windows-x64\blender.exe -b --factory-startup --addons stitcher --python-exit-code 1 --python tests\check_installed.py || exit /b 1
+          blender\blender-%BLENDER%-windows-x64\blender.exe -b --factory-startup --python-exit-code 1 --python tests\run_tests.py || exit /b 1
+      - name: A real folder is never replaced
+        shell: cmd
+        run: |
+          rmdir "%APPDATA%\Blender Foundation\Blender\4.0\scripts\addons\stitcher"
+          mkdir "%APPDATA%\Blender Foundation\Blender\4.0\scripts\addons\stitcher"
+          echo keep> "%APPDATA%\Blender Foundation\Blender\4.0\scripts\addons\stitcher\old.py"
+          call link-to-blender.cmd && exit /b 1
+          if not exist "%APPDATA%\Blender Foundation\Blender\4.0\scripts\addons\stitcher\old.py" exit /b 1
+          exit /b 0

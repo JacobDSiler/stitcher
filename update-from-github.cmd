@@ -21,10 +21,10 @@ git merge --ff-only origin/main || goto :fail
 echo.
 echo Up to date. Any files listed below differ from GitHub:
 git status --short
-pause
+if not defined CI pause
 exit /b 0
 :fail
 echo.
 echo Update did not finish. No local edits were overwritten.
-pause
+if not defined CI pause
 exit /b 1
