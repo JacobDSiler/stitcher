@@ -3,8 +3,25 @@
 Blender add-on that brings Marvelous Designer style sewing to Blender.
 It is being rebuilt after the original source was lost, so expect gaps.
 
-**Works now:** importing `.zprj` and `.zpac` garments, Magic Sew, Sew Segments,
-Free Sewing, Group Sew, Edit Sewing, and quad retopo from UV islands.
+**Works now:** importing `.zprj` and `.zpac` garments, Magic Sew, Segment Sewing,
+Free Sewing, M:N sewing, Edit Sewing, and quad retopo from UV islands.
+
+## Sewing by hand
+
+The tools use Marvelous Designer's names and keys. The keys work while a sewing
+tool is running, and while Stitcher is picked in the 3D View toolbar.
+
+- **Edit Sewing (B):** click a sewing, then drag its ends, reverse it (Ctrl+B) or delete it.
+- **Segment Sewing (N):** click two segments, near the ends where sewing should start.
+- **Free Sewing (M):** click, move along the outline, click; then the same on the other
+  piece. Seams can start and end anywhere. A blue point marks the matching length, and
+  you can type an exact length in centimetres.
+- Hold **Shift** on the second side to sew one piece to several. The M:N buttons sew
+  several to several: press Enter between the two sides.
+
+Nothing is joined until you press **Sew All**.
+
+Stitcher is not affiliated with or endorsed by CLO Virtual Fashion.
 
 ## Working on it
 

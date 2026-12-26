@@ -19,8 +19,8 @@ import stitcher  # noqa: E402
 
 stitcher.register()
 
-from stitcher import detection, identity, picking, properties, stitching  # noqa: E402
-from stitcher.operators import free_sewing, magic_run, toggle_point  # noqa: E402
+from stitcher import detection, drawing, identity, outline, picking, properties, stitching  # noqa: E402
+from stitcher.operators import edit_sewing, magic_run, toggle_point  # noqa: E402
 
 
 def grid(name, columns, rows, origin=(0, 0, 0), size=(1.0, 1.0), flip=False):
@@ -320,31 +320,6 @@ class Sewing(Case):
         bpy.ops.stitcher.auto_detect_seam_points()
         self.assertEqual(len(self.scene.sew_pairs), 1)
 
-    def test_free_sewing_paths(self):
-        a, b = grid("A", 4, 4), grid("B", 4, 4, origin=(1.1, 0, 0))
-        select(a, b)
-        bpy.ops.stitcher.detect_boundaries()
-
-        def spot(name, x, y):
-            loop = picking.find_loop(self.props, name, 0)
-            return min(
-                range(len(loop.vertices)),
-                key=lambda i: abs(loop.vertices[i].world_co[0] - x) + abs(loop.vertices[i].world_co[1] - y),
-            )
-
-        ids = []
-        for name, x in (("A", 1.0), ("B", 1.1)):
-            loop = picking.find_loop(self.props, name, 0)
-            start, end = spot(name, x, 0.25), spot(name, x, 0.75)
-            path = free_sewing.best_path(loop, start, end)
-            self.assertEqual(len(path), 3)
-            self.assertEqual(len(free_sewing.best_path(loop, start, end, long_way=True)), 15)
-            ids.append(free_sewing.add_free_segment(bpy.context, name, 0, path))
-        stitching.create_pair(self.scene, [ids[0]], [ids[1]], is_reversed=False)
-        bpy.ops.stitcher.sew_all_v2()
-        obj = bpy.context.view_layer.objects.active
-        self.assertEqual(len(obj.data.vertices), 25 * 2 - 3)
-
     def test_picking(self):
         select(grid("A", 4, 4))
         bpy.ops.stitcher.detect_boundaries()
@@ -358,9 +333,195 @@ class Sewing(Case):
         self.assertEqual(picker.segment(view(1.02, 0.4)), segment_at(x=1.0))
         self.assertEqual(picker.segment(view(0.4, -0.02)), segment_at(y=0.0))
         self.assertIsNone(picker.segment(view(0.5, 0.5)))
-        name, loop_id, i = picker.vertex(view(1.0, 0.26))
-        co = picking.find_loop(self.props, name, loop_id).vertices[i].world_co
-        self.assertAlmostEqual(co[1], 0.25)
+        # Anywhere along an edge, not only at its vertices.
+        o, position = picker.place(view(1.01, 0.31))
+        self.assertAlmostEqual(o.point(position).x, 1.0, places=5)
+        self.assertAlmostEqual(o.point(position).y, 0.31, places=4)
+        # But corners attract the mouse.
+        o, position = picker.place(view(0.99, 0.98))
+        self.assertAlmostEqual(o.point(position).y, 1.0, places=5)
+
+
+class FreeSewing(Case):
+    """Seams of any length, starting and ending anywhere."""
+
+    def pieces(self, n=4, gap=0.1, **kw):
+        a, b = grid("A", n, n), grid("B", n, n, origin=(1 + gap, 0, 0), **kw)
+        select(a, b)
+        bpy.ops.stitcher.detect_boundaries()
+        return a, b
+
+    def outline(self, name):
+        return next(o for o in outline.all_outlines(self.props).values() if o.object_name == name)
+
+    def at(self, o, x, y):
+        """The position on an outline at a given place."""
+        from mathutils import Vector
+
+        target, best = Vector((x, y, 0)), None
+        for i in range(o.count):
+            p, q = o.points[i], o.points[(i + 1) % o.count]
+            t = min(max((target - p).dot(q - p) / (q - p).length_squared, 0), 1)
+            d = (p.lerp(q, t) - target).length
+            if best is None or d < best[0]:
+                best = (d, i + min(t, 1 - 1e-9))
+        self.assertLess(best[0], 1e-5)
+        return best[1]
+
+    def stretch(self, name, start, end):
+        """Drawn the way a mouse draws it: in small steps from start to end."""
+        o = self.outline(name)
+        s = outline.Stretch(o, self.at(o, *start), 0.0)
+        for k in range(1, 21):
+            x, y = (a + (b - a) * k / 20 for a, b in zip(start, end))
+            s.travel = o.follow(s.start, s.travel, self.at(o, x, y))
+        return s
+
+    def sew(self, first, others):
+        ids = outline.add_segments(bpy.context, [first, *others])
+        pair = stitching.create_pair(
+            self.scene, ids[:1], ids[1:], flips=([False], [False] * len(others)))
+        detection.rebuild_segments(self.scene)
+        return pair
+
+    def test_direction_follows_the_mouse(self):
+        self.pieces()
+        up = self.stretch("A", (1, 0.2), (1, 0.7))
+        down = self.stretch("A", (1, 0.7), (1, 0.2))
+        self.assertAlmostEqual(up.length, 0.5, places=5)
+        self.assertAlmostEqual(up.travel, -down.travel, places=5)
+        # Back past the start: the other direction, not the long way round.
+        o = up.outline
+        travel = o.follow(up.start, up.travel, self.at(o, 1, 0.1))
+        self.assertAlmostEqual(abs(travel), 0.1, places=5)
+        self.assertLess(travel * up.travel, 0)
+
+    def test_seam_can_pass_a_corner(self):
+        self.pieces()
+        o = self.outline("A")
+        s = outline.Stretch(o, self.at(o, 1, 0.8), 0.0)
+        for x, y in ((1, 0.9), (1, 1), (0.9, 1), (0.7, 1)):
+            s.travel = o.follow(s.start, s.travel, self.at(o, x, y))
+        self.assertAlmostEqual(s.length, 0.5, places=5)
+        self.assertEqual(len(s.polyline()), 4)  # start, corner, vertex, end
+
+    def test_more_than_half_way_round(self):
+        self.pieces()
+        o = self.outline("A")
+        s = outline.Stretch(o, 0.0, 0.0)
+        for k in range(1, 15):
+            s.travel = o.follow(s.start, s.travel, float(k))
+        self.assertAlmostEqual(s.length, 3.5, places=5)
+
+    def test_part_of_a_side(self):
+        """The heart of it: 13 cm to 61 cm of a side with a vertex every 25."""
+        a, b = self.pieces()
+        before = len(a.data.vertices)
+        self.sew(self.stretch("A", (1, 0.13), (1, 0.61)), [self.stretch("B", (1.1, 0.13), (1.1, 0.61))])
+        self.assertEqual(len(a.data.vertices), before + 2)
+        self.assertTrue(all(len(p.vertices) == 3 for p in a.data.polygons))
+        lengths = stitching.pair_lengths(self.props, self.scene.sew_pairs[0])
+        for length in lengths:
+            self.assertAlmostEqual(length, 0.48, places=5)
+        # What is left of the side can be sewn to something else.
+        left = sorted(
+            round(s.total_length, 4) for s in self.props.seam_segments
+            if s.object_name == "A" and all(abs(v.world_co[0] - 1) < 1e-5 for v in s.vertices)
+        )
+        self.assertEqual(left, [0.13, 0.39, 0.48])
+
+        bpy.ops.stitcher.sew_all_v2()
+        obj = bpy.context.view_layer.objects.active
+        seam = [e for e in obj.data.edges if e.use_seam]
+        length = sum((obj.data.vertices[e.vertices[0]].co - obj.data.vertices[e.vertices[1]].co).length for e in seam)
+        self.assertAlmostEqual(length, 0.48, places=4)
+        counts = edge_face_counts(obj)
+        self.assertTrue(all(counts[e.index] == 2 for e in seam))
+        self.assertEqual(counts.max(), 2)
+        for v in obj.data.vertices:
+            if 1.0 < v.co.x < 1.1:
+                self.assertAlmostEqual(v.co.x, 1.05, places=5)
+                self.assertTrue(0.12 < v.co.y < 0.62)
+        self.assertTrue(all(p.area > 1e-6 for p in obj.data.polygons))
+
+    def test_uvs_on_new_vertices(self):
+        a, _b = self.pieces()
+        self.sew(self.stretch("A", (1, 0.13), (1, 0.61)), [self.stretch("B", (1.1, 0.13), (1.1, 0.61))])
+        layer = a.data.uv_layers["UVMap"].data
+        for loop in a.data.loops:
+            co = a.data.vertices[loop.vertex_index].co
+            self.assertAlmostEqual(layer[loop.index].uv[0], co.x, places=5)
+            self.assertAlmostEqual(layer[loop.index].uv[1], co.y, places=5)
+
+    def test_both_ends_on_one_edge(self):
+        a, _b = self.pieces()
+        self.sew(self.stretch("A", (1, 0.55), (1, 0.70)), [self.stretch("B", (1.1, 0.55), (1.1, 0.70))])
+        self.assertAlmostEqual(stitching.pair_lengths(self.props, self.scene.sew_pairs[0])[0], 0.15, places=5)
+        self.assertAlmostEqual(sum(p.area for p in a.data.polygons), 1.0, places=5)
+
+    def test_against_the_other_way(self):
+        """Drawn upwards on one side and downwards on the other: a twist."""
+        self.pieces()
+        self.sew(self.stretch("A", (1, 0.2), (1, 0.6)), [self.stretch("B", (1.1, 0.6), (1.1, 0.2))])
+        a, b = stitching.oriented_groups(self.props, self.scene.sew_pairs[0])
+        self.assertAlmostEqual(a[0][0].world_co[1], 0.2, places=5)
+        self.assertAlmostEqual(b[0][0].world_co[1], 0.6, places=5)
+
+    def test_one_to_several(self):
+        long_side = grid("A", 2, 5)
+        b = grid("B", 2, 2, origin=(1.1, 0, 0), size=(1, 0.4))
+        c = grid("C", 2, 2, origin=(1.1, 0.5, 0), size=(1, 0.4))
+        select(long_side, b, c)
+        bpy.ops.stitcher.detect_boundaries()
+        self.sew(
+            self.stretch("A", (1, 0.1), (1, 0.7)),
+            [self.stretch("B", (1.1, 0.05), (1.1, 0.35)), self.stretch("C", (1.1, 0.55), (1.1, 0.85))],
+        )
+        self.assertEqual(bpy.ops.stitcher.sew_all_v2(), {"FINISHED"})
+        obj = bpy.context.view_layer.objects.active
+        counts = edge_face_counts(obj)
+        self.assertEqual(counts.max(), 2)
+        # B's top end and C's bottom end meet at the middle of the long side.
+        self.assertTrue(all(counts[e.index] == 2 for e in obj.data.edges if e.use_seam))
+        self.assertEqual(len(detection.boundary_loops(obj)), 1)
+
+    def test_deleting_makes_the_side_whole_again(self):
+        self.pieces()
+        self.sew(self.stretch("A", (1, 0.13), (1, 0.61)), [self.stretch("B", (1.1, 0.13), (1.1, 0.61))])
+        self.assertGreater(len(self.props.seam_segments), 8)
+        bpy.ops.stitcher.unpair(pair_index=0)
+        self.assertEqual(len(self.props.seam_segments), 8)
+
+    def test_second_seam_on_the_same_edge(self):
+        self.pieces(n=3)
+        self.sew(self.stretch("A", (1, 0.1), (1, 0.3)), [self.stretch("B", (1.1, 0.1), (1.1, 0.3))])
+        self.sew(self.stretch("A", (1, 0.6), (1, 0.9)), [self.stretch("B", (1.1, 0.6), (1.1, 0.9))])
+        bpy.ops.stitcher.sew_all_v2()
+        obj = bpy.context.view_layer.objects.active
+        self.assertEqual(edge_face_counts(obj).max(), 2)
+        self.assertEqual(len(detection.boundary_loops(obj)), 2)  # outside, and the gap between
+
+    def test_dragging_an_end(self):
+        self.pieces()
+        self.sew(self.stretch("A", (1, 0.13), (1, 0.61)), [self.stretch("B", (1.1, 0.13), (1.1, 0.61))])
+        seg_id = self.scene.sew_pairs[0].group_a[0].segment_id
+        s = outline.stretch_of_segment(
+            outline.all_outlines(self.props), properties.resolve_segment_ref(self.props, seg_id))
+        self.assertAlmostEqual(s.length, 0.48, places=5)
+        s.travel = s.outline.follow(s.start, s.travel, self.at(s.outline, 1, 0.8))
+        edit_sewing.resize_segment(bpy.context, seg_id, s)
+        a, b = stitching.pair_lengths(self.props, self.scene.sew_pairs[0])
+        self.assertAlmostEqual(a, 0.67, places=5)
+        self.assertAlmostEqual(b, 0.48, places=5)
+
+    def test_segment_direction_from_the_click(self):
+        self.pieces()
+        a, b = segment_at(x=1.0), segment_at(x=1.1)
+        pair = stitching.create_pair(self.scene, [a], [b], flips=([True], [False]))
+        run_a, run_b = stitching.oriented_groups(self.props, pair)
+        seg = properties.resolve_segment_ref(self.props, a)
+        self.assertEqual(run_a[0][0].uid, seg.vertices[-1].uid)
+        self.assertEqual(run_b[0][0].uid, properties.resolve_segment_ref(self.props, b).vertices[0].uid)
 
 
 class MagicSew(Case):
@@ -397,9 +558,10 @@ class MagicSew(Case):
         self.assertEqual(sum(e.use_seam for e in obj.data.edges), 2 * self.ROWS)
         self.assertTrue(all(p.is_sewn for p in self.scene.sew_pairs))
         self.assertEqual(len(self.scene.sew_pairs), 2)
-        self.assertEqual(len(self.props.seam_segments), 4)
         uids = identity.read_uids(obj)
-        for seg in self.props.seam_segments:
+        sewn = [s for s in self.props.seam_segments if s.segment_id in drawing.paired_segments(self.scene)]
+        self.assertEqual(len(sewn), 4)
+        for seg in sewn:
             self.assertEqual(len(seg.vertices), self.ROWS + 1)
             for v in seg.vertices:
                 self.assertEqual(uids[v.vertex_index], v.uid)
@@ -426,8 +588,38 @@ class MagicSew(Case):
         self.check_tube(obj, before)
         self.assertGreater(self.props.seam_segments[0].vertices[0].world_co[0], 1)
 
+    def test_free_seams_and_magic_sew_together(self):
+        """Seams added to a preview are sewn with it; re-reading also works."""
+        obj = self.load()
+        bpy.ops.stitcher.magic_sew_run(mode="PREVIEW")
+        o = next(iter(outline.all_outlines(self.props).values()))
+        ids = outline.add_segments(bpy.context, [outline.Stretch(o, 0.3, 0.05), outline.Stretch(o, 5.4, 0.05)])
+        stitching.create_pair(self.scene, ids[:1], ids[1:], flips=([False], [True]))
+        detection.rebuild_segments(self.scene)
+        self.assertEqual(len(self.scene.sew_pairs), 3)
+        bpy.ops.stitcher.one_click_sew()
+        self.assertEqual(len(self.scene.sew_pairs), 3)
+        self.assertTrue(all(p.is_sewn for p in self.scene.sew_pairs))
+        self.assertEqual(edge_face_counts(obj).max(), 2)
+
+    def test_magic_sew_after_an_edge_was_split(self):
+        obj = self.load()
+        bpy.ops.stitcher.magic_sew_run(mode="PREVIEW")
+        before = len(obj.data.vertices)
+        side = self.props.seam_segments[0]
+        o = outline.all_outlines(self.props)
+        s = outline.stretch_of_segment(o, side)
+        inner = s.outline.position(s.outline.distance(s.start) + s.travel * 0.31)
+        outline.materialize(bpy.context, [outline.Stretch(s.outline, inner, s.travel * 0.2)])
+        self.assertEqual(len(obj.data.vertices), before + 2)
+        bpy.ops.stitcher.clear_boundaries()
+        self.assertEqual(bpy.ops.stitcher.one_click_sew(), {"FINISHED"})
+        self.assertEqual(edge_face_counts(obj).max(), 2)
+        self.assertEqual(len(detection.boundary_loops(obj)), 2)
+
     def test_without_a_project_file(self):
         obj = self.load()
+        bpy.ops.stitcher.clear_boundaries()
         self.props.md_project_path = ""
         before = len(obj.data.vertices)
         self.assertEqual(magic_run.project_path(bpy.context), None)

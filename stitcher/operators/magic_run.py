@@ -96,6 +96,24 @@ def find_seams(context, obj):
     return [(a, b) for a, b, _d in runs], "GEOMETRY", note + f"{len(runs)} seams found by touching edges"
 
 
+def fill_split_edges(obj, run):
+    """Add the vertices Free Sewing put between a seam's own points."""
+    where = {v: (loop, i) for loop in detection.boundary_loops(obj) for i, v in enumerate(loop["verts"])}
+    out = run[:1]
+    for a, b in zip(run, run[1:]):
+        if a in where and b in where and where[a][0] is where[b][0]:
+            loop, i = where[a]
+            j, n = where[b][1], len(loop["verts"])
+            ahead, back = (j - i) % n, (i - j) % n
+            if loop["closed"]:
+                step, count = (1, ahead) if ahead <= back else (-1, back)
+            else:
+                step, count = (1, j - i) if j > i else (-1, i - j)
+            out += [loop["verts"][(i + step * k) % n] for k in range(1, count)]
+        out.append(b)
+    return out
+
+
 def _record_seam_topology(context, obj, seam_uids, is_md, sewn=False):
     """Store the seams as segments and sewings, and mark the mesh edges.
 
@@ -127,16 +145,26 @@ def _record_seam_topology(context, obj, seam_uids, is_md, sewn=False):
 def run(context, obj, mode):
     """Returns (stats or None, seam count, source, note)."""
     scene = context.scene
+    mine = {s.segment_id for s in scene.stitcher.seam_segments if s.object_name == obj.name}
+    waiting = [p for p in scene.sew_pairs if not p.is_sewn and p.group_a and p.group_a[0].segment_id in mine]
+    if mode == "SEW" and any(p.is_md for p in waiting):
+        # Already previewed: sew what is on screen, including any seams the
+        # user has added, reversed or deleted since.
+        return stitching.sew_pairs(context, waiting), len(waiting), "MD", f"{len(waiting)} seams"
+
     identity.ensure_uids(scene, [obj])
     runs, source, note = find_seams(context, obj)
     if not runs:
         return None, 0, source, note
+    if obj.get("stitcher_split"):
+        runs = [(fill_split_edges(obj, a), fill_split_edges(obj, b)) for a, b in runs]
     uids = identity.read_uids(obj)
     seams = [([int(uids[i]) for i in a], [int(uids[i]) for i in b]) for a, b in runs]
     is_md = source == "MD"
 
     detection.detect_boundaries(context, [obj])
     _record_seam_topology(context, obj, seams, is_md)
+    detection.rebuild_segments(scene)  # the edges MD leaves open
     if mode == "PREVIEW":
         return None, len(runs), source, note
 

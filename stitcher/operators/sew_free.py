@@ -1,66 +1,86 @@
-"""Sew Segments: click one segment, click its partner. And Sew All."""
+"""Segment Sewing: whole segments, 1:1 and 1:N. And Sew All."""
 
 import bpy
 
-from .. import stitching
-from ..drawing import sew_indicators, tag_dirty
-from ..picking import segment_points
+from .. import properties, stitching
+from ..drawing import sew_indicators
 from ..reg import safe_register_classes, safe_unregister_classes
-from .modal_tool import ViewportTool
+from .modal_tool import PairMaker, over_an_inch, segment_line
 
 
-class STITCHER_OT_sew_segments(ViewportTool, bpy.types.Operator):
-    """Click a segment, then the segment it is sewn to"""
-
-    bl_idname = "stitcher.sew_segments"
-    bl_label = "Sew Segments"
-    bl_options = {"REGISTER", "UNDO"}
-
-    @classmethod
-    def poll(cls, context):
-        return len(context.scene.stitcher.seam_segments) > 1
+class SegmentTool(PairMaker):
+    """Pieces are (segment id, flipped): sewn from the end you clicked near."""
 
     def on_start(self, context):
-        self.first = None
-        self.last_pair = -1
+        super().on_start(context)
+        self.hover = None
 
     def hint(self, context):
-        if self.first is None:
-            text = "Click the first segment"
-        else:
-            text = "Click the segment to sew it to"
-        if self.last_pair >= 0:
-            text += "   |   F: Flip the last sewing"
-        return text + "   |   Enter or Esc: Done"
+        return (
+            f"Click the {self.side_name()} segment, near the end where sewing should start"
+            + self.tail_hint()
+        )
 
-    def on_move(self, context, view):
-        self.highlight_segment(context, view)
+    def _length(self, context, pieces):
+        props = context.scene.stitcher
+        return sum(properties.resolve_segment_ref(props, i).total_length for i, _f in pieces)
 
-    def on_click(self, context, view):
-        hit = self.picker.segment(view)
+    def pick(self, view):
+        hit = self.picker.segment_at(view)
+        if hit is None:
+            return None
+        return hit[0], hit[1] > 0.5
+
+    def on_move(self, context, view, event):
+        self.hover = self.pick(view)
+        live = sew_indicators.live
+        live["hover"][:] = [segment_line(context, *self.hover)] if self.hover else []
+        live["label"].clear()
+        if self.hover:
+            length = self._length(context, [self.hover])
+            text, warn = f"{length * 100:.1f} cm", False
+            if self.side == 1:
+                gap = self._length(context, self.sides[1]) + length - self._length(context, self.sides[0])
+                text += f"  ({gap * 100:+.1f})"
+                warn = over_an_inch(gap)
+            self.show_label(view, text, warn)
+
+    def show_sides(self, context):
+        for name, pieces in zip(("side_a", "side_b"), self.sides):
+            sew_indicators.live[name][:] = [segment_line(context, *p) for p in pieces]
+
+    def on_click(self, context, view, event):
+        hit = self.pick(view)
         if hit is None:
             return "KEEP"
-        if self.first is None:
-            self.first = hit
-            sew_indicators.live["side_a"][:] = [segment_points(context.scene.stitcher, hit)]
+        mine, other = self.sides[self.side], self.sides[1 - self.side]
+        if any(hit[0] == i for i, _f in other):
             return "KEEP"
-        if hit != self.first:
-            if stitching.create_pair(context.scene, [self.first], [hit]) is not None:
-                self.last_pair = len(context.scene.sew_pairs) - 1
-                self.changed = True
-        self.first = None
-        sew_indicators.live["side_a"].clear()
+        already = [p for p in mine if p[0] == hit[0]]
+        if already:
+            mine.remove(already[0])
+            self.show_sides(context)
+        else:
+            mine.append(hit)
+            self.piece_added(context, event.shift)
+        sew_indicators.live["hover"].clear()
         return "KEEP"
 
+    def make_pair(self, context):
+        ids = [[i for i, _f in side] for side in self.sides]
+        flips = [[f for _i, f in side] for side in self.sides]
+        return stitching.create_pair(context.scene, *ids, flips=flips)
+
     def on_key(self, context, event):
-        if event.type in {"RET", "NUMPAD_ENTER"}:
-            return "FINISH"
-        if event.type == "F" and 0 <= self.last_pair < len(context.scene.sew_pairs):
-            pair = context.scene.sew_pairs[self.last_pair]
-            pair.is_reversed = not pair.is_reversed
-            tag_dirty()
-            return "KEEP"
-        return None
+        return self.on_ctrl_b(context, event) or super().on_key(context, event)
+
+
+class STITCHER_OT_sew_segments(SegmentTool, bpy.types.Operator):
+    """Click a segment, then the one it is sewn to. Hold Shift to sew it to several (N)"""
+
+    bl_idname = "stitcher.sew_segments"
+    bl_label = "Segment Sewing"
+    bl_options = {"REGISTER", "UNDO"}
 
 
 class STITCHER_OT_sew_all_v2(bpy.types.Operator):

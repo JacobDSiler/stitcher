@@ -15,6 +15,8 @@ _SEAM_NAMES = [
     "Red", "Blue", "Green", "Yellow", "Purple", "Cyan", "Orange", "Pink", "Lime", "Indigo",
 ]
 
+PLAIN_COLOR = (0.82, 0.86, 0.90)
+
 _handle = None
 _version = 0
 _built_version = -1
@@ -23,6 +25,10 @@ _batches = {"lines": [], "points": []}
 
 def _seam_color_name(index):
     return _SEAM_NAMES[index % len(_SEAM_NAMES)]
+
+
+def paired_segments(scene):
+    return {r.segment_id for p in scene.sew_pairs for g in (p.group_a, p.group_b) for r in g}
 
 
 def version():
@@ -117,10 +123,13 @@ def _rebuild(props):
                 points = [tuple(v.world_co) for v in loop.vertices if v.vertex_index >= 0]
                 lines.setdefault((color, 0.5), []).extend(line_pairs(points, loop.is_closed))
     if props.show_seams:
+        # As in MD: only sewn-together segments are coloured.
+        paired = paired_segments(bpy.context.scene)
         for seg in props.seam_segments:
-            color = SEAM_COLORS[seg.color_index % len(SEAM_COLORS)]
+            sewn = seg.segment_id in paired
+            color = SEAM_COLORS[seg.color_index % len(SEAM_COLORS)] if sewn else PLAIN_COLOR
             points = [tuple(v.world_co) for v in seg.vertices if v.vertex_index >= 0]
-            lines.setdefault((color, 1.0), []).extend(line_pairs(points))
+            lines.setdefault((color, 1.0 if sewn else 0.6), []).extend(line_pairs(points))
     shader = gpu.shader.from_builtin("POLYLINE_UNIFORM_COLOR")
     _batches["lines"] = [
         (batch_for_shader(shader, "LINES", {"pos": coords}), color, scale)

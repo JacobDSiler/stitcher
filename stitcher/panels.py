@@ -1,7 +1,7 @@
 import bpy
 from .reg import safe_register_classes, safe_unregister_classes
 
-from .drawing import BOUNDARY_COLORS, SEAM_COLORS, _seam_color_name
+from .drawing import _seam_color_name, paired_segments
 from .properties import resolve_segment_ref, get_seam_points_for_loop
 from .stitching import length_ratio
 
@@ -62,23 +62,18 @@ class STITCHER_PT_main(bpy.types.Panel):
             )
 
         # Sewing tools — the PRIMARY workflow
-        if len(props.seam_segments) > 0:
+        if context.active_object is not None:
             layout.separator()
 
-            # Sew Segments (1-1 quick pairing) — biggest button
-            row = layout.row()
-            row.scale_y = 1.6
-            row.operator("stitcher.sew_segments", text="Sew Segments", icon="MOUSE_LMB")
-
-            # Free Sewing (MD-style edge traversal)
-            row = layout.row()
-            row.scale_y = 1.4
-            row.operator("stitcher.free_sewing", text="Free Sewing", icon="GREASEPENCIL")
-
-            # Group Sew and Edit Sewing side by side
+            # Same names, order and keys as Marvelous Designer
+            col = layout.column(align=True)
+            col.scale_y = 1.3
+            col.operator("stitcher.edit_sewing", text="Edit Sewing (B)")
+            col.operator("stitcher.sew_segments", text="Segment Sewing (N)")
+            col.operator("stitcher.free_sewing", text="Free Sewing (M)")
             row = layout.row(align=True)
-            row.operator("stitcher.sew_group", text="Group Sew", icon="GROUP")
-            row.operator("stitcher.edit_sewing", text="Edit Sewing", icon="MODIFIER")
+            row.operator("stitcher.sew_group", text="M:N Seg.")
+            row.operator("stitcher.free_sewing_many", text="M:N Free")
 
             # Quick stats from new sew_pairs
             scene = context.scene
@@ -236,11 +231,13 @@ class STITCHER_PT_seam_list(bpy.types.Panel):
                 box.label(text="Click a seam below...", icon="FORWARD")
             else:
                 seg = resolve_segment_ref(props, props.pair_first_segment)
-                name = f"S{props.pair_first_segment}" if seg is None else f"S{seg.segment_id} ({_seam_color_name(seg.color_index)})"
+                name = f"S{props.pair_first_segment}" if seg is None else f"S{seg.segment_id}"
                 box.label(text=f"First: {name}", icon="CHECKMARK")
                 box.label(text="Now click the second...", icon="FORWARD")
 
         layout.separator()
+
+        paired = paired_segments(context.scene)
 
         # Group by object
         obj_names = []
@@ -259,7 +256,7 @@ class STITCHER_PT_seam_list(bpy.types.Panel):
                     continue
 
                 row = box.row(align=True)
-                color_name = _seam_color_name(seg.color_index)
+                color_name = _seam_color_name(seg.color_index) if seg.segment_id in paired else "not sewn"
                 length_cm = seg.total_length * 100
                 row.label(text=f"S{seg.segment_id} [{color_name}] {length_cm:.1f}cm")
 

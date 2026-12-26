@@ -4,7 +4,7 @@ import bpy
 from bpy.props import IntProperty, StringProperty
 
 from .. import detection, identity, properties
-from ..drawing import sew_indicators, tag_dirty
+from ..drawing import sew_indicators
 from ..picking import find_loop
 from ..reg import safe_register_classes, safe_unregister_classes
 from .modal_tool import ViewportTool
@@ -95,17 +95,25 @@ class STITCHER_OT_click_place_seam_point(ViewportTool, bpy.types.Operator):
     bl_options = {"REGISTER", "UNDO"}
 
     def hint(self, context):
-        return "Click an outline to add a point, or a point to remove it   |   Enter or Esc: Done"
+        return "Click an outline to add a point, or a point to remove it"
 
-    def on_move(self, context, view):
-        hit = self.picker.vertex(view)
+    def on_move(self, context, view, event):
+        hit = self.vertex(view)
         props = context.scene.stitcher
         sew_indicators.live["points"][:] = (
             [tuple(find_loop(props, *hit[:2]).vertices[hit[2]].world_co)] if hit else []
         )
 
-    def on_click(self, context, view):
-        hit = self.picker.vertex(view)
+    def vertex(self, view):
+        """(object, outline, vertex position) nearest the mouse."""
+        hit = self.picker.place(view)
+        if hit is None:
+            return None
+        o, position = hit
+        return (*o.key, round(position) % o.count)
+
+    def on_click(self, context, view, event):
+        hit = self.vertex(view)
         if hit is not None:
             toggle_point(context.scene.stitcher, *hit)
             detection.rebuild_segments(context.scene)

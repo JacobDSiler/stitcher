@@ -72,7 +72,7 @@ class STITCHER_OT_flip_pair(_PairOperator, bpy.types.Operator):
     """Sew this pair the other way round"""
 
     bl_idname = "stitcher.flip_pair"
-    bl_label = "Flip"
+    bl_label = "Reverse Sewing"
 
     pair_index: IntProperty()
 
@@ -96,8 +96,7 @@ class STITCHER_OT_unpair(_PairOperator, bpy.types.Operator):
     def execute(self, context):
         if self.pair(context) is None:
             return {"CANCELLED"}
-        context.scene.sew_pairs.remove(self.pair_index)
-        tag_dirty()
+        stitching.remove_pair(context.scene, self.pair_index)
         return {"FINISHED"}
 
 

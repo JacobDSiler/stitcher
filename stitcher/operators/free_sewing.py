@@ -1,132 +1,212 @@
-"""Free Sewing: sew any stretch of outline, ignoring segment points."""
+"""Free Sewing: seams of any length, drawn along the outlines.
+
+Click where a side starts, move along the outline, click where it ends, then
+do the same on the other piece. Ends can fall anywhere on an edge; the edge
+is split when the sewing is made, not before.
+"""
 
 import bpy
 
-from .. import identity, properties, stitching
-from ..detection import loop_path
+from .. import outline, stitching
 from ..drawing import sew_indicators
-from ..picking import find_loop
+from ..outline import Stretch
+from ..picking import pixels_from
 from ..reg import safe_register_classes, safe_unregister_classes
-from .modal_tool import ViewportTool
+from .modal_tool import NUMBER_KEYS, PairMaker, over_an_inch
+
+GUIDE_SNAP = 14.0  # pixels
 
 
-def path_length(loop, path):
-    from mathutils import Vector
+class FreeTool(PairMaker):
+    """Pieces are Stretch objects, in the direction they were drawn."""
 
-    points = [Vector(loop.vertices[i].world_co) for i in path]
-    return sum((b - a).length for a, b in zip(points, points[1:]))
+    def on_start(self, context):
+        super().on_start(context)
+        self.current = None
+        self.typed = None  # digits while a length is being typed, in cm
+
+    # -- state -----------------------------------------------------------
+
+    def busy(self):
+        return self.current is not None
+
+    def drop_current(self):
+        self.current = self.typed = None
+
+    def target_length(self):
+        """How much of the first side is still unmatched, or None."""
+        if self.side == 0 or self.many:
+            return None
+        left = self.sides[0][0].length - sum(s.length for s in self.sides[1])
+        return left if left > 1e-6 else None
+
+    def guides(self):
+        """Travels that would match the first side exactly, one each way."""
+        target = self.target_length()
+        if target is None or self.current is None:
+            return []
+        o, start = self.current.outline, self.current.start
+        return [t for t in (target, -target) if abs(o.clamp_travel(start, t) - t) < 1e-6]
+
+    def typed_length(self):
+        try:
+            return float(self.typed) / 100 if self.typed else None
+        except ValueError:
+            return None
+
+    # -- display ---------------------------------------------------------
+
+    def hint(self, context):
+        if self.typed is not None:
+            return f"Length: {self.typed or '_'} cm   |   Enter or click: Accept   |   Esc: Cancel"
+        if self.current is None:
+            text = f"Click where the {self.side_name()} side starts"
+        else:
+            text = (
+                f"Click where the {self.side_name()} side ends   |   Type or right-click: Exact length"
+                "   |   D: Other way round   |   Ctrl: No snapping"
+            )
+        return text + self.tail_hint()
+
+    def show_sides(self, context):
+        live = sew_indicators.live
+        lines = [[s.polyline() for s in side] for side in self.sides]
+        if self.current is not None and self.current.length > 0:
+            lines[self.side].append(self.current.polyline())
+        live["side_a"][:], live["side_b"][:] = lines
+        live["guide"].clear()
+        live["points"].clear()
+        if self.current is None:
+            live["label"].clear()
+            return
+        o = self.current.outline
+        base = o.distance(self.current.start)
+        live["guide"][:] = [
+            tuple(o.point(o.position(base + t))) for t in self.guides() if t * self.current.travel >= 0
+        ]
+        live["points"][:] = [tuple(o.point(self.current.start)), tuple(o.point(self.current.end))]
+        text, warn = f"{self.current.length * 100:.1f} cm", False
+        if self.side == 1:
+            gap = sum(s.length for s in self.sides[1]) + self.current.length
+            gap -= sum(s.length for s in self.sides[0])
+            text += f"  ({gap * 100:+.1f})"
+            warn = over_an_inch(gap)
+        if self.view is not None:
+            self.show_label(self.view, text, warn)
+
+    # -- input -----------------------------------------------------------
+
+    def on_move(self, context, view, event):
+        snap = not event.ctrl
+        if self.current is None:
+            hit = self.picker.place(view, snap=snap)
+            sew_indicators.live["points"][:] = [tuple(hit[0].point(hit[1]))] if hit else []
+            return
+        c = self.current
+        hit = self.picker.place(view, key=c.outline.key, radius=float("inf"), snap=snap)
+        if hit is not None:
+            c.travel = c.outline.follow(c.start, c.travel, hit[1])
+            if snap:
+                base = c.outline.distance(c.start)
+                for t in self.guides():
+                    point = c.outline.point(c.outline.position(base + t))
+                    if t * c.travel > 0 and pixels_from(view, point) < GUIDE_SNAP:
+                        c.travel = t
+            self._apply_typed()
+        self.show_sides(context)
+
+    def _apply_typed(self):
+        length = self.typed_length()
+        if length and self.current is not None:
+            c = self.current
+            c.travel = c.outline.clamp_travel(c.start, length if c.travel >= 0 else -length)
+
+    def on_click(self, context, view, event):
+        self.view = view
+        if self.current is None:
+            hit = self.picker.place(view, snap=not event.ctrl)
+            if hit is not None:
+                self.current = Stretch(hit[0], hit[1], 0.0)
+                self.show_sides(context)
+            return "KEEP"
+        self.on_move(context, view, event)
+        self._accept(context, event.shift)
+        return "KEEP"
+
+    def _accept(self, context, shift):
+        # Shorter than this and both ends would land on the same spot.
+        if self.current.length < 1e-3 * self.current.outline.total:
+            return
+        piece, self.current, self.typed = self.current, None, None
+        self.sides[self.side].append(piece)
+        self.piece_added(context, shift)
+
+    def make_pair(self, context):
+        pieces = self.sides[0] + self.sides[1]
+        ids = outline.add_segments(context, pieces)
+        n = len(self.sides[0])
+        return stitching.create_pair(
+            context.scene, ids[:n], ids[n:],
+            flips=([False] * n, [False] * (len(ids) - n)),
+        )
+
+    def on_escape(self, context):
+        if self.typed is not None:
+            self.typed = None
+            self.show_sides(context)
+            return True
+        return super().on_escape(context)
+
+    def on_key(self, context, event):
+        if self.busy():
+            if event.type == "RIGHTMOUSE":
+                self.typed = ""
+                return "KEEP"
+            if event.type in NUMBER_KEYS and not (event.ctrl or event.alt):
+                self.typed = (self.typed or "") + NUMBER_KEYS[event.type]
+                self._apply_typed()
+                self.show_sides(context)
+                return "KEEP"
+            if self.typed is not None:
+                if event.type == "BACK_SPACE":
+                    self.typed = self.typed[:-1]
+                    self._apply_typed()
+                    self.show_sides(context)
+                    return "KEEP"
+                if event.type in {"RET", "NUMPAD_ENTER"}:
+                    if self.typed_length():
+                        self._accept(context, event.shift)
+                    else:
+                        self.typed = None
+                    return "KEEP"
+            if event.type == "D" and self.current.outline.closed and self.current.travel:
+                c = self.current
+                c.travel -= c.outline.total if c.travel > 0 else -c.outline.total
+                self._apply_typed()
+                self.show_sides(context)
+                return "KEEP"
+        return self.on_ctrl_b(context, event) or super().on_key(context, event)
 
 
-def best_path(loop, start, end, long_way=False):
-    """Round the outline from start to end, the short way unless told not to."""
-    n = len(loop.vertices)
-    paths = [loop_path(n, loop.is_closed, start, end, f) for f in (True, False)]
-    paths.sort(key=lambda p: path_length(loop, p))
-    return paths[1 if long_way and loop.is_closed else 0]
-
-
-def add_free_segment(context, object_name, loop_id, path):
-    props = context.scene.stitcher
-    obj = bpy.data.objects.get(object_name)
-    loop = find_loop(props, object_name, loop_id)
-    indices = [loop.vertices[i].vertex_index for i in path]
-    seg = properties.add_segment(props, obj, indices, identity.read_uids(obj), loop_id)
-    return seg.segment_id
-
-
-class STITCHER_OT_free_sewing(ViewportTool, bpy.types.Operator):
-    """Draw a stretch along one outline, then the stretch it is sewn to"""
+class STITCHER_OT_free_sewing(FreeTool, bpy.types.Operator):
+    """Sew any stretch of an outline to any other. Hold Shift to sew it to several (N)"""
 
     bl_idname = "stitcher.free_sewing"
     bl_label = "Free Sewing"
     bl_options = {"REGISTER", "UNDO"}
 
-    def on_start(self, context):
-        self.done = []       # finished stretches: (object, loop, path)
-        self.start = None    # (object, loop, position)
-        self.end = None
-        self.long_way = False
 
-    def hint(self, context):
-        step = 2 * len(self.done) + (1 if self.start else 0)
-        text = (
-            "Click where the first stretch starts",
-            "Click where the first stretch ends",
-            "Click where the second stretch starts (it meets the first start)",
-            "Click where the second stretch ends",
-        )[step]
-        if self.start and self.end:
-            loop = find_loop(context.scene.stitcher, *self.start[:2])
-            length = path_length(loop, self._path(loop))
-            text += f"   |   {length * 100:.1f} cm"
-            if self.done:
-                other = find_loop(context.scene.stitcher, *self.done[0][:2])
-                text += f" of {path_length(other, self.done[0][2]) * 100:.1f} cm"
-        return text + "   |   D: Go the other way   |   Backspace: Step back   |   Esc: Done"
+class STITCHER_OT_free_sewing_many(FreeTool, bpy.types.Operator):
+    """Draw several stretches, press Enter, then draw the ones they are sewn to"""
 
-    def _path(self, loop):
-        return best_path(loop, self.start[2], self.end[2], self.long_way)
+    bl_idname = "stitcher.free_sewing_many"
+    bl_label = "M:N Free Sewing"
+    bl_options = {"REGISTER", "UNDO"}
 
-    def _show(self, context):
-        props = context.scene.stitcher
-        shown = [[], []]
-        for k, (name, loop_id, path) in enumerate(self.done):
-            loop = find_loop(props, name, loop_id)
-            shown[k] = [tuple(loop.vertices[i].world_co) for i in path]
-        if self.start and self.end:
-            loop = find_loop(props, *self.start[:2])
-            shown[len(self.done)] = [tuple(loop.vertices[i].world_co) for i in self._path(loop)]
-        sew_indicators.live["side_a"][:] = [shown[0]] if shown[0] else []
-        sew_indicators.live["side_b"][:] = [shown[1]] if shown[1] else []
-
-    def on_move(self, context, view):
-        loop = self.start[:2] if self.start else None
-        hit = self.picker.vertex(view, radius=60 if loop else 18, loop=loop)
-        if self.start:
-            self.end = hit
-        props = context.scene.stitcher
-        sew_indicators.live["points"][:] = (
-            [tuple(find_loop(props, *hit[:2]).vertices[hit[2]].world_co)] if hit else []
-        )
-        self._show(context)
-        self._show_hint(context)
-
-    def on_click(self, context, view):
-        self.on_move(context, view)
-        if self.start is None:
-            self.start = self.picker.vertex(view)
-            self.long_way = False
-            return "KEEP"
-        if self.end is None or self.end[2] == self.start[2]:
-            return "KEEP"
-        loop = find_loop(context.scene.stitcher, *self.start[:2])
-        self.done.append((*self.start[:2], self._path(loop)))
-        self.start = self.end = None
-        if len(self.done) == 2:
-            ids = [add_free_segment(context, *stretch) for stretch in self.done]
-            stitching.create_pair(context.scene, [ids[0]], [ids[1]], is_reversed=False)
-            self.changed = True
-            self.done = []
-        self._show(context)
-        return "KEEP"
-
-    def on_key(self, context, event):
-        if event.type in {"RET", "NUMPAD_ENTER"}:
-            return "FINISH"
-        if event.type == "D":
-            self.long_way = not self.long_way
-        elif event.type == "BACK_SPACE":
-            if self.start:
-                self.start = self.end = None
-            elif self.done:
-                self.done.pop()
-        else:
-            return None
-        self._show(context)
-        return "KEEP"
+    many = True
 
 
-classes = (STITCHER_OT_free_sewing,)
+classes = (STITCHER_OT_free_sewing, STITCHER_OT_free_sewing_many)
 
 
 def register():

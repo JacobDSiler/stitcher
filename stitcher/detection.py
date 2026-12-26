@@ -119,18 +119,6 @@ def boundary_loops(obj):
     return out
 
 
-def loop_path(count, closed, start, end, forward=True):
-    """Positions visited going from ``start`` to ``end`` round an outline."""
-    if not closed:
-        step = 1 if end >= start else -1
-        return list(range(start, end + step, step))
-    step = 1 if forward else -1
-    path = [start]
-    while path[-1] != end:
-        path.append((path[-1] + step) % count)
-    return path
-
-
 def store_loops(scene, objects):
     """Replace the stored outlines of ``objects``. Segments are untouched."""
     props = scene.stitcher
@@ -202,10 +190,11 @@ def find_corners(context, objects=None):
 
 
 def rebuild_segments(scene):
-    """Cut the outlines at the segment points.
+    """Cut the outlines into segments.
 
-    Segments already used by a sewing are kept, so changing points never
-    silently deletes sewing work.
+    Outlines are cut at the segment points and at both ends of every sewing.
+    So sewing part of a side leaves the rest of that side as its own segment,
+    and deleting the sewing makes the side whole again.
     """
     import bpy
 
@@ -214,7 +203,11 @@ def rebuild_segments(scene):
     for i in reversed(range(len(props.seam_segments))):
         if props.seam_segments[i].segment_id not in keep:
             props.seam_segments.remove(i)
-    kept = {tuple(v.uid for v in s.vertices) for s in props.seam_segments}
+    taken, seam_ends = set(), set()
+    for seg in props.seam_segments:
+        run = [v.uid for v in seg.vertices]
+        taken.update(frozenset(e) for e in zip(run, run[1:]))
+        seam_ends.update((run[0], run[-1]) if run else ())
 
     for bounds in props.object_boundaries:
         obj = bpy.data.objects.get(bounds.object_name)
@@ -224,7 +217,7 @@ def rebuild_segments(scene):
         for loop in bounds.loops:
             refs = [(v.uid, v.vertex_index) for v in loop.vertices]
             n = len(refs)
-            marked = {
+            marked = seam_ends | {
                 p.uid for p in props.seam_points
                 if p.object_name == bounds.object_name and p.loop_id == loop.loop_id
             }
@@ -239,7 +232,8 @@ def rebuild_segments(scene):
                 cuts = sorted({0, n - 1, *cuts})
                 spans = [list(range(a, b + 1)) for a, b in zip(cuts, cuts[1:])]
             for span in spans:
-                if tuple(refs[i][0] for i in span) in kept:
+                edges = (frozenset((refs[i][0], refs[j][0])) for i, j in zip(span, span[1:]))
+                if all(e in taken for e in edges):
                     continue
                 properties.add_segment(
                     props, obj, [refs[i][1] for i in span], uids, loop.loop_id

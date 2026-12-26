@@ -418,7 +418,9 @@ def _build_seam_index(context, obj):
         reversed_flag = getattr(pair, 'is_reversed', False)
         for ea in pair.group_a:
             for eb in pair.group_b:
-                sew_pairs_full.append((ea.segment_id, eb.segment_id, reversed_flag))
+                # Net direction in the order the segments store their vertices
+                flipped = reversed_flag ^ ea.is_flipped ^ eb.is_flipped
+                sew_pairs_full.append((ea.segment_id, eb.segment_id, flipped))
 
     return sew_pairs_full, seg_uv_coords
 

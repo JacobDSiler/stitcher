@@ -17,14 +17,14 @@ for _name in [n for n in sys.modules if n.startswith(__name__ + ".")]:
 
 import bpy
 
-from . import detection, drawing, identity, matching, operators, pairing_ops, panels, properties, stitching
+from . import detection, drawing, identity, matching, operators, pairing_ops, panels, properties, stitching, toolbar
 from .data import sew_pairs as data_sew_pairs
 from .drawing import sew_indicators
 from .operators import edit_sewing, free_sewing, import_md, magic_run, retopo, sew_free, sew_group
 
 _MODULES = (
     operators, pairing_ops, sew_free, sew_group, edit_sewing, free_sewing,
-    panels, import_md, magic_run, retopo,
+    panels, import_md, magic_run, retopo, toolbar,
 )
 
 

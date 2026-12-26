@@ -3,8 +3,10 @@
 import numpy as np
 
 from . import drawing
+from .outline import all_outlines
 
 PICK_RADIUS = 18.0  # pixels
+SNAP_RADIUS = 9.0
 
 
 def view_under_mouse(context, event):
@@ -40,6 +42,35 @@ def project(matrix, width, height, points):
     return np.c_[(ndc[:, 0] + 1) * width / 2, (ndc[:, 1] + 1) * height / 2], ndc[:, 2]
 
 
+def _closest(view, starts, ends):
+    """Per edge: distance to the mouse in pixels, share along it, depth."""
+    region, rv3d, mouse = view
+    m = np.array(mouse, dtype=np.float64)
+    sides = []
+    matrix = np.asarray(rv3d.perspective_matrix, dtype=np.float64)
+    for points in (starts, ends):
+        clip = np.c_[points, np.ones(len(points))] @ matrix.T
+        w = np.where(clip[:, 3] > 1e-9, clip[:, 3], np.nan)
+        px = (clip[:, :2] / w[:, None] + 1) * (region.width / 2, region.height / 2)
+        sides.append((px, clip[:, 2] / w, w))
+    (a, za, wa), (b, zb, wb) = sides
+    ab = b - a
+    t = np.clip(((m - a) * ab).sum(1) / np.maximum((ab ** 2).sum(1), 1e-9), 0, 1)
+    dist = np.linalg.norm(a + ab * t[:, None] - m, axis=1)
+    depth = za + (zb - za) * t
+    # Halfway on screen is not halfway along the edge in perspective.
+    t = (t / wb) / ((1 - t) / wa + t / wb)
+    return np.where(np.isfinite(dist), dist, np.inf), np.nan_to_num(t), depth
+
+
+def _front(dist, depth, radius):
+    """Index of the nearest edge, the one in front if several are as near."""
+    if not len(dist) or dist.min() > radius:
+        return None
+    close = np.flatnonzero(dist <= dist.min() + 2.0)
+    return int(close[np.argmin(depth[close])])
+
+
 class Picker:
     """Caches stored outlines and segments as arrays."""
 
@@ -47,63 +78,98 @@ class Picker:
         self.scene = scene
         self.key = None
 
-    def _refresh(self):
+    def refresh(self):
         if self.key == drawing.version():
             return
         self.key = drawing.version()
         props = self.scene.stitcher
-        starts, ends, owner = [], [], []
+        joined = {
+            r.segment_id
+            for p in self.scene.sew_pairs if p.is_sewn
+            for g in (p.group_a, p.group_b) for r in g
+        }
+        starts, ends, self.owner = [], [], []
+        self.arcs = {}
         for seg in props.seam_segments:
-            pts = [tuple(v.world_co) for v in seg.vertices if v.vertex_index >= 0]
-            starts += pts[:-1]
-            ends += pts[1:]
-            owner += [seg.segment_id] * max(0, len(pts) - 1)
-        self.edges = (np.array(starts).reshape(-1, 3), np.array(ends).reshape(-1, 3))
-        self.owner = np.array(owner, dtype=np.int64)
-        verts, where = [], []
-        for bounds in props.object_boundaries:
-            for loop in bounds.loops:
-                for i, v in enumerate(loop.vertices):
-                    verts.append(tuple(v.world_co))
-                    where.append((bounds.object_name, loop.loop_id, i))
-        self.verts, self.where = np.array(verts).reshape(-1, 3), where
+            if seg.segment_id in joined:
+                continue
+            pts = np.array([tuple(v.world_co) for v in seg.vertices if v.vertex_index >= 0])
+            if len(pts) < 2:
+                continue
+            starts.append(pts[:-1])
+            ends.append(pts[1:])
+            self.arcs[seg.segment_id] = np.r_[0, np.cumsum(np.linalg.norm(np.diff(pts, axis=0), axis=1))]
+            self.owner += [(seg.segment_id, k) for k in range(len(pts) - 1)]
+        blank = [np.zeros((0, 3))]
+        self.edges = np.concatenate(starts or blank), np.concatenate(ends or blank)
+
+        self.outlines = all_outlines(props)
+        starts, ends, self.edge_of = [], [], []
+        for key, o in self.outlines.items():
+            pts = np.array(o.points)
+            starts.append(pts if o.closed else pts[:-1])
+            ends.append(np.roll(pts, -1, axis=0) if o.closed else pts[1:])
+            self.edge_of += [(key, i) for i in range(len(starts[-1]))]
+        self.outline_edges = np.concatenate(starts or blank), np.concatenate(ends or blank)
+
+        # Places worth snapping to: segment points and the ends of seams.
+        paired = drawing.paired_segments(self.scene)
+        snap = {(p.object_name, p.uid) for p in props.seam_points}
+        for seg in props.seam_segments:
+            if seg.segment_id in paired and len(seg.vertices):
+                snap |= {(seg.object_name, seg.vertices[i].uid) for i in (0, -1)}
+        self.snaps = {
+            key: [i for i, uid in enumerate(o.uids) if (key[0], uid) in snap]
+            for key, o in self.outlines.items()
+        }
+
+    def segment_at(self, view, radius=PICK_RADIUS):
+        """(segment id, share along it) under the mouse, or None."""
+        self.refresh()
+        dist, t, depth = _closest(view, *self.edges)
+        hit = _front(dist, depth, radius)
+        if hit is None:
+            return None
+        seg_id, k = self.owner[hit]
+        arc = self.arcs[seg_id]
+        return seg_id, float((arc[k] + (arc[k + 1] - arc[k]) * t[hit]) / (arc[-1] or 1.0))
 
     def segment(self, view, radius=PICK_RADIUS):
-        """Id of the segment under the mouse, the front one if they overlap."""
-        self._refresh()
-        if not len(self.owner):
-            return None
-        region, rv3d, mouse = view
-        size = (region.width, region.height)
-        a, za = project(rv3d.perspective_matrix, *size, self.edges[0])
-        b, zb = project(rv3d.perspective_matrix, *size, self.edges[1])
-        m = np.array(mouse, dtype=np.float64)
-        ab = b - a
-        t = np.clip(((m - a) * ab).sum(1) / np.maximum((ab ** 2).sum(1), 1e-9), 0, 1)
-        dist = np.linalg.norm(a + ab * t[:, None] - m, axis=1)
-        dist = np.where(np.isfinite(dist), dist, np.inf)
-        if dist.min() > radius:
-            return None
-        close = np.flatnonzero(dist <= dist.min() + 3.0)
-        depth = np.fmin(za, zb)[close]
-        return int(self.owner[close[np.argmin(depth)]])
+        hit = self.segment_at(view, radius)
+        return hit[0] if hit else None
 
-    def vertex(self, view, radius=PICK_RADIUS, loop=None):
-        """(object name, loop id, position) of the outline vertex under the mouse."""
-        self._refresh()
-        if not self.where:
+    def place(self, view, key=None, radius=PICK_RADIUS, snap=True):
+        """(outline, position) under the mouse, anywhere along an edge.
+
+        ``key`` limits the search to one outline.
+        """
+        self.refresh()
+        dist, t, depth = _closest(view, *self.outline_edges)
+        if key is not None:
+            dist = np.where([k == key for k, _i in self.edge_of], dist, np.inf)
+        hit = _front(dist, depth, radius)
+        if hit is None:
             return None
-        region, rv3d, mouse = view
-        px, depth = project(rv3d.perspective_matrix, region.width, region.height, self.verts)
-        dist = np.linalg.norm(px - np.array(mouse, dtype=np.float64), axis=1)
-        dist = np.where(np.isfinite(dist), dist, np.inf)
-        if loop is not None:
-            mine = np.array([w[:2] == loop for w in self.where])
-            dist = np.where(mine, dist, np.inf)
-        if dist.min() > radius:
-            return None
-        close = np.flatnonzero(dist <= dist.min() + 3.0)
-        return self.where[int(close[np.argmin(depth[close])])]
+        found, i = self.edge_of[hit]
+        o = self.outlines[found]
+        position = i + min(float(t[hit]), 1 - 1e-9)
+        if snap and self.snaps[found]:
+            region, rv3d, mouse = view
+            px, _z = project(
+                rv3d.perspective_matrix, region.width, region.height,
+                [o.points[k] for k in self.snaps[found]],
+            )
+            away = np.nan_to_num(np.linalg.norm(px - np.array(mouse), axis=1), nan=np.inf)
+            if away.min() < SNAP_RADIUS:
+                position = float(self.snaps[found][int(np.argmin(away))])
+        return o, position
+
+
+def pixels_from(view, point):
+    region, rv3d, mouse = view
+    px, _z = project(rv3d.perspective_matrix, region.width, region.height, [tuple(point)])
+    gap = float(np.linalg.norm(px[0] - np.array(mouse)))
+    return gap if np.isfinite(gap) else float("inf")
 
 
 def find_loop(props, object_name, loop_id):

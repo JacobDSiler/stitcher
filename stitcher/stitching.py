@@ -71,7 +71,12 @@ def oriented_groups(props, pair):
         segments = [resolve_segment_ref(props, r.segment_id) for r in group]
         if not segments or any(s is None or len(s.vertices) < 2 for s in segments):
             return None
-        sides.append(orient_runs([list(s.vertices) for s in segments]))
+        runs = [list(s.vertices) for s in segments]
+        if pair.is_directed:
+            runs = [run[::-1] if r.is_flipped else run for run, r in zip(runs, group)]
+        else:
+            runs = orient_runs(runs)
+        sides.append(runs)
     if pair.is_reversed:
         sides[1] = [run[::-1] for run in reversed(sides[1])]
     return sides
@@ -96,29 +101,56 @@ def guess_reversed(props, ids_a, ids_b):
     return True
 
 
-def create_pair(scene, ids_a, ids_b, is_reversed=None, is_md=False):
-    """Define a sewing. Returns the pair, or None if it makes no sense."""
+def create_pair(scene, ids_a, ids_b, is_reversed=None, is_md=False, flips=None):
+    """Define a sewing. Returns the pair, or None if it makes no sense.
+
+    ``flips`` is (flags for a, flags for b) when the user has chosen which
+    way each segment runs; otherwise the direction is worked out.
+    """
     props = scene.stitcher
     ids_a, ids_b = list(ids_a), list(ids_b)
     if not ids_a or not ids_b or set(ids_a) & set(ids_b):
         return None
     if any(resolve_segment_ref(props, i) is None for i in ids_a + ids_b):
         return None
-    if is_reversed is None:
+    if flips is not None:
+        is_reversed = False
+    elif is_reversed is None:
         is_reversed = guess_reversed(props, ids_a, ids_b)
     pair = scene.sew_pairs.add()
-    for group, ids in ((pair.group_a, ids_a), (pair.group_b, ids_b)):
-        for i in ids:
-            group.add().segment_id = i
+    for side, (group, ids) in enumerate(((pair.group_a, ids_a), (pair.group_b, ids_b))):
+        for k, i in enumerate(ids):
+            ref = group.add()
+            ref.segment_id = i
+            ref.is_flipped = bool(flips and flips[side][k])
+    pair.is_directed = flips is not None
     pair.is_reversed = is_reversed
     pair.is_md = is_md
-    color = resolve_segment_ref(props, ids_a[0]).color_index
+    color = next_color(scene)
     for i in ids_a + ids_b:
         resolve_segment_ref(props, i).color_index = color
     from . import drawing
 
     drawing.tag_dirty()
     return pair
+
+
+def next_color(scene):
+    """The color least used so far, so neighbouring seams look different."""
+    from .drawing import SEAM_COLORS
+
+    used = [0] * len(SEAM_COLORS)
+    for pair in list(scene.sew_pairs)[:-1]:
+        seg = resolve_segment_ref(scene.stitcher, pair.group_a[0].segment_id) if pair.group_a else None
+        if seg is not None:
+            used[seg.color_index % len(used)] += 1
+    return used.index(min(used))
+
+
+def remove_pair(scene, index):
+    """Delete a sewing and make the sides it was cut from whole again."""
+    scene.sew_pairs.remove(index)
+    detection.rebuild_segments(scene)
 
 
 def pair_lengths(props, pair):
@@ -334,6 +366,7 @@ def sew_pairs(context, pairs=None):
                 obj.data = obj.data.copy()  # never change another object's mesh
         obj = _join_objects(context, objects) if len(objects) > 1 else objects[0]
         _sew_object(context, obj, members, stats)
+    detection.rebuild_segments(scene)
     from . import drawing
 
     drawing.tag_dirty()
@@ -397,8 +430,14 @@ def _sew_object(context, obj, pairs, stats):
                 by_uid[va[layer]], by_uid[vb[layer]] = va, vb
         done.append(pair)
         if len(pair.group_a) == len(pair.group_b) == 1:
-            final_runs[pair.group_a[0].segment_id] = matched[0][0]
-            final_runs[pair.group_b[0].segment_id] = matched[0][1]
+            # Store them in the segment's own order, as the pair's flags expect.
+            flip_a = pair.is_directed and pair.group_a[0].is_flipped
+            flip_b = pair.is_directed and pair.group_b[0].is_flipped
+            run_a, run_b = matched[0]
+            final_runs[pair.group_a[0].segment_id] = run_a[::-1] if flip_a else run_a
+            final_runs[pair.group_b[0].segment_id] = (
+                run_b[::-1] if flip_b != pair.is_reversed else run_b
+            )
 
     cutter.finish()
 
