@@ -3,6 +3,7 @@
     blender -b --factory-startup --python-exit-code 1 --python tests/run_tests.py
 """
 
+import json
 import os
 import sys
 import tempfile
@@ -851,6 +852,63 @@ class SeveralGarments(Case):
         self.assertEqual(len(detection.boundary_loops(copy)), 2)
         self.assertEqual(len(self.seams(shirt)), 2)
         self.assertFalse(any(p.is_sewn for p in properties.pairs_of(self.scene, shirt)))
+
+
+class ExactProject(Case):
+    """A file in the layout real MD projects use."""
+
+    def setUp(self):
+        super().setUp()
+        self.path = fake_md.write_shirt(os.path.join(tempfile.mkdtemp(), "shirt.zprj"))
+        bpy.ops.stitcher.import_md("EXEC_DEFAULT", filepath=self.path)
+        self.obj = bpy.context.view_layer.objects.active
+
+    def runs(self):
+        segments = {s.segment_id: [v.vertex_index for v in s.vertices] for s in self.props.seam_segments}
+        return [(segments[p.group_a[0].segment_id], segments[p.group_b[0].segment_id])
+                for p in bpy.context.scene.sew_pairs]
+
+    def assert_exact(self):
+        """Every seam follows the mesh, and its two sides lie together."""
+        edges = {frozenset(e.vertices) for e in self.obj.data.edges}
+        co = [v.co for v in self.obj.data.vertices]
+        self.assertEqual(sorted(len(a) for a, _b in self.runs()), [10, 13, 13])
+        for a, b in self.runs():
+            for run in (a, b):
+                self.assertTrue(all(frozenset(e) in edges for e in zip(run, run[1:])))
+            self.assertLess(max((co[i] - co[j]).length for i, j in zip(a, b)), 0.002)
+
+    def test_seams_follow_the_cloth(self):
+        self.assertEqual(list(self.obj["md_pattern_names"]), ["Front", "Back", "Patch"])
+        self.assert_exact()
+
+    def test_import_sewing_again_gives_the_same(self):
+        bpy.ops.stitcher.import_sewing()
+        self.assert_exact()
+
+    def test_patch_is_sewn_to_the_middle_of_the_front(self):
+        before = len(self.obj.data.vertices)
+        bpy.ops.stitcher.one_click_sew()
+        self.assertEqual(len(self.obj.data.vertices), before - 13 - 13 - 10)
+        # Of 9 edges, one belongs to a corner triangle that now is the front's own
+        self.assertEqual((edge_face_counts(self.obj) == 3).sum(), 8)
+
+    def test_fabrics(self):
+        plain, printed = self.obj.data.materials
+        self.assertEqual((plain.name.split(".")[0], printed.name.split(".")[0]), ("Plain", "Printed"))
+        used = [p.material_index for p in self.obj.data.polygons]
+        self.assertEqual(used.count(1), 18)
+        shader = plain.node_tree.nodes["Principled BSDF"].inputs
+        self.assertAlmostEqual(shader["Base Color"].default_value[0], 0.2140, 3)
+        self.assertAlmostEqual(shader["Roughness"].default_value, 0.6, 3)
+        self.assertEqual(json.loads(plain["md_physics"])["stretch_weft"], 100000.0)
+        image = next(n for n in printed.node_tree.nodes if n.type == "TEX_IMAGE").image
+        self.assertEqual(tuple(image.size), (2, 2))
+        self.assertIsNotNone(image.packed_file)
+        size = next(n for n in printed.node_tree.nodes if n.type == "MAPPING").inputs["Scale"].default_value
+        self.assertAlmostEqual(size[0], 0.1)
+        self.assertAlmostEqual(size[1], 0.05)
+        self.assertEqual(self.obj.data.uv_layers.active.name, "UVMap")
 
 
 class Handler(Case):

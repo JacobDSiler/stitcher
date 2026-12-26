@@ -136,6 +136,18 @@ class STITCHER_SceneProps(bpy.types.PropertyGroup):
 
 
 def resolve_segment_ref(props, segment_id):
+    # Ids only grow and segments are added at the end, so they are in order.
+    segments = props.seam_segments
+    low, high = 0, len(segments) - 1
+    while low <= high:
+        middle = (low + high) // 2
+        seg = segments[middle]
+        if seg.segment_id == segment_id:
+            return seg
+        if seg.segment_id < segment_id:
+            low = middle + 1
+        else:
+            high = middle - 1
     for seg in props.seam_segments:
         if seg.segment_id == segment_id:
             return seg

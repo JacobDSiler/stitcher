@@ -6,12 +6,14 @@ show the seams. Sew Garment then joins the mesh along everything shown.
 """
 
 import os
+import traceback
 
 import bpy
 import numpy as np
 from bpy.props import EnumProperty
 
-from .. import detection, identity, matching, md_link, properties, stitching
+from .. import detection, identity, matching, md_link, md_project, properties, stitching
+from ..drawing import SEAM_COLORS
 from ..reg import safe_register_classes, safe_unregister_classes
 from . import leave_edit_mode, target_meshes
 
@@ -52,6 +54,30 @@ def _exact_prep(obj):
     if len(corners) != 3 * len(mesh.polygons):
         return None
     return md_link.prep_arrays(co.reshape(-1, 3).astype(np.float64), corners.reshape(-1, 3), origins)
+
+
+def place_seams(seams, indices, origins):
+    """Turn a project's own seams into vertex runs of the imported mesh.
+
+    ``indices`` are the imported patterns' positions in the project, and
+    ``origins`` their first vertices. Seams of patterns that were not
+    imported are left out, and so are repeats. Does not use ``bpy``.
+    """
+    first = dict(zip(indices, origins))
+    runs, covered = [], set()
+    for a, run_a, b, run_b in sorted(seams, key=lambda s: -len(s[1])):
+        if a not in first or b not in first:
+            continue
+        run_a, run_b = run_a + first[a], run_b + first[b]
+        # A point listed twice in a row on either side adds nothing
+        keep = np.ones(len(run_a), dtype=bool)
+        keep[1:] = (run_a[1:] != run_a[:-1]) & (run_b[1:] != run_b[:-1])
+        run_a, run_b = run_a[keep].tolist(), run_b[keep].tolist()
+        joins = {(min(p), max(p)) for p in zip(run_a, run_b)}
+        if len(run_a) > 1 and not joins <= covered:
+            runs.append((run_a, run_b))
+            covered |= joins
+    return runs
 
 
 def complete_runs(origins, count, pairs, mapped):
@@ -108,6 +134,15 @@ def find_seams(context, obj, source="AUTO"):
             note = f"{os.path.basename(missing)} was not found. " if missing else "No MD project is linked. "
         else:
             name = os.path.basename(path)
+            indices = list(obj.get("md_pattern_indices", []))
+            if indices:
+                try:
+                    seams = md_project.read(path).seams
+                    runs = place_seams(seams, indices, list(obj["md_pattern_origins"]))
+                    if runs:
+                        return runs, "MD", f"{len(runs)} seams read from MD"
+                except Exception:
+                    traceback.print_exc()
             try:
                 pairs = md_link.parse_seam_pairs(path)
                 note = f"{name} has no sewing in it. "
@@ -158,6 +193,7 @@ def _record_seam_topology(context, obj, seam_uids, is_md):
             run = [v.uid for v in seg.vertices] if seg else []
             taken.update(frozenset(e) for e in zip(run, run[1:]))
     marked, added = [], 0
+    color = stitching.next_color(scene)
     for sides in seam_uids:
         if any(all(frozenset(e) in taken for e in zip(side, side[1:])) for side in sides):
             continue
@@ -168,7 +204,8 @@ def _record_seam_topology(context, obj, seam_uids, is_md):
         for run in runs:
             marked += zip(run, run[1:])
             ids.append(properties.add_segment(props, obj, run, uids).segment_id)
-        stitching.create_pair(scene, [ids[0]], [ids[1]], is_reversed=False, is_md=is_md)
+        stitching.create_pair(scene, [ids[0]], [ids[1]], is_reversed=False, is_md=is_md,
+                             color=(color + added) % len(SEAM_COLORS))
         added += 1
     if marked:
         mesh, n = obj.data, len(obj.data.vertices)
@@ -259,7 +296,7 @@ class _GarmentOperator:
         if stats is None:
             self.report({"INFO"}, f"{note}. Press Sew Garment to join them")
             return {"FINISHED"}
-        clean = not (stats.failed or stats.refused or stats.too_far or stats.crowded_edges)
+        clean = not (stats.failed or stats.refused or stats.too_far)
         self.report({"INFO"} if clean else {"WARNING"}, ". ".join(t for t in (stats.message(), note) if t))
         return {"FINISHED"} if stats.pairs else {"CANCELLED"}
 

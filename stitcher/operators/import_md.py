@@ -24,7 +24,7 @@ import bpy
 from bpy.props import BoolProperty, FloatProperty, IntProperty, StringProperty
 from bpy_extras.io_utils import ImportHelper
 
-from .. import drawing
+from .. import drawing, fabrics
 from ..reg import safe_register_classes, safe_unregister_classes
 
 MESH_EXTS = (".obj", ".fbx")
@@ -51,7 +51,7 @@ def prepare_garment(project, unit_scale, include_unarranged=False,
     Returns a dict, or None if the project holds no readable mesh.
     """
     import numpy as np
-    from .. import md_link
+    from .. import md_link, md_project
 
     def step(label, low, high):
         def report(share):
@@ -60,7 +60,22 @@ def prepare_garment(project, unit_scale, include_unarranged=False,
         report(0.0)
         return report
 
-    patterns = md_link.read_pac_meshes(project, progress=step("Reading patterns", 0.0, 0.45))
+    source = None
+    try:
+        source = md_project.read(project, progress=step("Reading patterns", 0.0, 0.5))
+    except Cancelled:
+        raise
+    except Exception:
+        traceback.print_exc()  # an unknown file version: search it instead
+    if source is not None and source.pieces:
+        patterns = [
+            {"name": p.name, "verts": p.verts, "tris": p.tris, "layout": p.layout,
+             "texture": p.texture, "fabric": p.fabric, "index": p.index}
+            for p in source.pieces
+        ]
+    else:
+        source = None
+        patterns = md_link.read_pac_meshes(project, progress=step("Searching for patterns", 0.0, 0.5))
     if not patterns:
         return None
     skipped, flipped = [], []
@@ -70,7 +85,7 @@ def prepare_garment(project, unit_scale, include_unarranged=False,
         skipped = [p["name"] for p, f in zip(patterns, flat) if f]
         patterns = [p for p, f in zip(patterns, flat) if not f]
 
-    report = step("Arranging patterns", 0.45, 0.55)
+    report = step("Arranging patterns", 0.5, 0.65)
     if fix_normals:
         allv = np.concatenate([p["verts"] for p in patterns]).astype(np.float64)
         cx, cz = float(allv[:, 0].mean()), float(allv[:, 2].mean())
@@ -98,13 +113,14 @@ def prepare_garment(project, unit_scale, include_unarranged=False,
     all_layout = np.concatenate([p["layout"] for p in patterns])
     lmin = all_layout.min(axis=0)
     lext = float((all_layout.max(axis=0) - lmin).max()) or 1.0
-    verts, tris, uvs, face_pat, origins, base = [], [], [], [], [], 0
+    verts, tris, uvs, fabric_uvs, face_pat, origins, base = [], [], [], [], [], [], 0
     for k, p in enumerate(patterns):
         v = p["verts"].astype(np.float64)
         # Y-up (x, y, z) -> Z-up (x, -z, y), mm -> scene units
         verts.append(np.stack([v[:, 0], -v[:, 2], v[:, 1]], axis=1) * unit_scale)
         tris.append(p["tris"].astype(np.int64) + base)
         uvs.append((p["layout"].astype(np.float64) - lmin) / lext)
+        fabric_uvs.append(p.get("texture", p["layout"]).astype(np.float64) / 1000.0)
         face_pat.append(np.full(len(p["tris"]), k, dtype=np.int32))
         origins.append(base)
         base += len(v)
@@ -130,17 +146,32 @@ def prepare_garment(project, unit_scale, include_unarranged=False,
         "seam_count": 0,
         "runs": [],
         "seam_note": "",
+        "indices": [p["index"] for p in patterns] if source else [],
+        "fabrics": source.fabrics if source else [],
+        "files": source.files if source else {},
+        "fabric_uvs": np.concatenate(fabric_uvs),
+        "face_fabric": np.array([p.get("fabric", -1) for p in patterns], dtype=np.int32)[face_pat],
     }
 
     # A garment is still useful if only its sewing cannot be read.
+    from .magic_run import complete_runs, place_seams
+
+    if source:
+        step("Placing seams", 0.65, 0.85)
+        data["seam_count"] = len(source.seams)
+        data["runs"] = place_seams(source.seams, data["indices"], origins)
+        if source.seams:
+            count = len(data["runs"])
+            data["seam_note"] = (
+                f"{count} seams read from MD" if count else "none of its seams fit these patterns"
+            )
+        return data
     try:
-        pairs = md_link.parse_seam_pairs(project, progress=step("Reading sewing", 0.55, 0.65))
+        pairs = md_link.parse_seam_pairs(project, progress=step("Reading sewing", 0.65, 0.7))
         data["seam_count"] = len(pairs)
         if pairs:
-            from .magic_run import complete_runs
-
             mapped, _total = md_link.map_seams_to_mesh(
-                None, pairs, prep=md_link.prep_arrays(data["verts"], data["tris"], origins), progress=step("Matching seams", 0.65, 0.85)
+                None, pairs, prep=md_link.prep_arrays(data["verts"], data["tris"], origins), progress=step("Matching seams", 0.7, 0.85)
             )
             data["runs"] = complete_runs(set(origins), len(data["verts"]), pairs, mapped)
             count = len(data["runs"])
@@ -176,12 +207,17 @@ def create_garment(context, data):
 
     uv_layer = mesh.uv_layers.new(name="UVMap")
     uv_layer.data.foreach_set("uv", data["uvs"][corners].astype(np.float32).reshape(-1))
+    fabric_layer = mesh.uv_layers.new(name=fabrics.UV_NAME)
+    fabric_layer.data.foreach_set("uv", data["fabric_uvs"][corners].astype(np.float32).reshape(-1))
+    mesh.uv_layers.active_index = 0
     attr = mesh.attributes.new("md_pattern", "INT", "FACE")
     attr.data.foreach_set("value", data["face_pattern"])
     obj = bpy.data.objects.new(data["name"], mesh)
     context.scene.collection.objects.link(obj)
     obj["md_pattern_names"] = data["pattern_names"]
     obj["md_pattern_origins"] = data["origins"]
+    obj["md_pattern_indices"] = data["indices"]
+    data["missing_textures"] = fabrics.add_materials(obj, data)
     if data["skipped"]:
         obj["md_skipped_patterns"] = data["skipped"]
     if data["flipped"]:
@@ -385,6 +421,13 @@ class STITCHER_OT_import_md(bpy.types.Operator, ImportHelper):
         default=True,
     )
 
+    show_fabrics: BoolProperty(
+        name="Show Fabrics",
+        description="Switch solid 3D views to Material Preview, so the "
+        "garment's colors and textures are visible",
+        default=True,
+    )
+
     # Set while running from the file browser or a drop; a redo or a script
     # call wants the result straight away.
     _interactive = False
@@ -475,7 +518,11 @@ class STITCHER_OT_import_md(bpy.types.Operator, ImportHelper):
         if data["seam_count"]:
             obj.stitcher_md_project = project
         self.make_current(context, [obj])
+        if self.show_fabrics and obj.data.materials:
+            fabrics.show(context)
         extras = []
+        if data["missing_textures"]:
+            extras.append("textures that could not be read: " + ", ".join(data["missing_textures"]))
         if data["skipped"]:
             extras.append("skipped patterns not arranged in 3D: " + ", ".join(data["skipped"]))
         if data["flipped"]:

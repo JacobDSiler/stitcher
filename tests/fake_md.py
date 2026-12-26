@@ -116,3 +116,145 @@ def write_tiers(path, **size):
     with zipfile.ZipFile(path, "w") as z:
         z.writestr("garment.pac", build_tiers(**size))
     return path
+
+
+# ---------------------------------------------------------------------------
+# The real container: every value is stored with its name, type and size
+# ---------------------------------------------------------------------------
+
+
+def encode(value):
+    """(type, bytes) of one value, as MD writes them."""
+    if isinstance(value, bool):
+        return 0x01, bytes([value])
+    if isinstance(value, int):
+        return 0x05, struct.pack("<I", value)
+    if isinstance(value, float):
+        return 0x06, struct.pack("<f", value)
+    if isinstance(value, str):
+        return 0x0F, value.encode()
+    if isinstance(value, bytes):
+        return 0x0F, value
+    if isinstance(value, tuple):
+        return {2: 0x0A, 3: 0x0B, 4: 0x0C}[len(value)], struct.pack(f"<{len(value)}f", *value)
+    if isinstance(value, np.ndarray):
+        return 0x15, struct.pack("<IB", len(value), 0x05) + value.astype("<u4").tobytes()
+    if isinstance(value, list):
+        if not value:
+            return 0x14, struct.pack("<I", 0)
+        items = [encode(v) for v in value]
+        sizes = struct.pack(f"<{len(items)}I", *(len(b) for _t, b in items))
+        return 0x14, struct.pack("<IB", len(items), items[0][0]) + sizes + b"".join(b for _t, b in items)
+    keys = [k.encode() for k in value]
+    items = [encode(v) for v in value.values()]
+    return 0x16, (
+        bytes([len(keys)]) + bytes(map(len, keys)) + bytes(t for t, _b in items)
+        + struct.pack(f"<{len(items)}I", *(len(b) for _t, b in items))
+        + b"".join(k + b for k, (_t, b) in zip(keys, items))
+    )
+
+
+def _tagged_pattern(name, flat, tris, position, fabric=0):
+    return {
+        "mapElement": {"qsName": name},
+        "baPosition3D": position.astype("<f4").tobytes(),
+        "mapFabricShape2D": {
+            "iFabricIndex": fabric,
+            "mapMesh2D": {
+                "uiVertexCount2D": len(flat), "uiTriangleCount": len(tris),
+                "baRest": flat.astype("<f4").tobytes(), "baTex": flat.astype("<f4").tobytes(),
+                "baTri": tris.astype("<u4").tobytes(),
+            },
+        },
+    }
+
+
+def _tagged_seam(a, run_a, b, run_b, active=True):
+    pair = {"bActive": active}
+    for k, (piece, run) in enumerate(((a, run_a), (b, run_b))):
+        pair[f"mapSeamLine{k}"] = {
+            "arrMeshPointIndex": np.array(run), "mapParamLine": {"uiSelfIndex": piece},
+        }
+    return pair
+
+
+def _tagged_fabric(name, color, textures=()):
+    return {
+        "qsFabricName": name,
+        "mapPhysical": {"fSuK": 100000.0, "fBuK": 2000.0, "fDensity": 0.0003, "qsPhysicalPropertyName": "Cotton"},
+        "mapColorwayInfo": {
+            "uiCurrentCoordinationIndex": 1,
+            "listColorwayInfo": [
+                {"listFaceMaterial": [{"mapBaseColor": {"v4Color": c}, "fMetalness": 0.0, "fGlossiness": 0.4,
+                                       "iNormalIntensityInPercentage": 50,
+                                       "listTexture": [
+                                           {"enType": kind, "qsFileName": file, "v2Size": (100.0, 50.0),
+                                            "fSignedAngle": 90.0, "v2Translation": (0.0, 0.0)}
+                                           for kind, file in textures]}]}
+                for c in ((0.0, 0.0, 0.0, 1.0), color)
+            ],
+        },
+    }
+
+
+def build_shirt(columns=8, rows=12):
+    """The tube again, with a patch sewn to points in the middle of the front.
+
+    The pieces are not at the start of the list, and one is a button, so
+    using a piece's place in the file by mistake gives wrong seams.
+    """
+    front, tris, index = panel(columns, rows)
+    left = [index[(0, r)] for r in range(rows + 1)]
+    right = [index[(columns, r)] for r in range(rows + 1)]
+    small, small_tris, small_index = panel(3, 3)
+    grid = {small_index[(c, r)]: index[(c + 3, r + 4)] for r in range(4) for c in range(4)}
+    under = np.array([grid[i] for i in range(len(small))])
+    draped = drape(front, 0.0)
+    out = draped[under] * np.array([1.005, 1.0, 1.005], "<f4")
+    around = [small_index[k] for k in ((0, 3), (0, 2), (0, 1), (0, 0), (1, 0), (2, 0), (3, 0), (3, 1), (3, 2), (3, 3))]
+    flat = np.c_[front, np.zeros(len(front))]
+    seams = [
+        _tagged_seam(1, right, 3, left),
+        _tagged_seam(1, left, 3, right),
+        _tagged_seam(4, around, 1, [grid[i] for i in around]),
+        _tagged_seam(3, right, 1, left),              # the first one again, sides swapped
+        _tagged_seam(1, left, 1, right, active=False),
+        _tagged_seam(2, left, 1, left),               # to a piece never arranged
+    ]
+    return encode({
+        "listFabric": [
+            _tagged_fabric("Plain", (0.5, 0.5, 0.5, 1.0)),
+            _tagged_fabric("Printed", (1.0, 1.0, 1.0, 1.0), [(0, "print.png"), (4, "lost.png")]),
+        ],
+        "mapPatternEditor": {
+            "mapPatternList": {"listPattern": [
+                {"enPatternType": 2},
+                _tagged_pattern("Front", front, tris, draped),
+                _tagged_pattern("Spare", front, tris, flat),
+                _tagged_pattern("Back", front, tris, drape(front, math.pi)),
+                _tagged_pattern("Patch", front[under], small_tris, out, fabric=1),
+            ]},
+            "mapSeamLinePairGroup": {"listSeamLinePairGroup": [{"mapSeamLinePairList": {"listSeamLinePair": seams}}]},
+        },
+    })[1]
+
+
+def png(width=2, height=2):
+    import zlib
+
+    def chunk(tag, data):
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data))
+
+    rows = b"".join(b"\0" + b"\xff\0\0" * width for _ in range(height))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+
+
+def write_shirt(path):
+    inner = io.BytesIO()
+    with zipfile.ZipFile(inner, "w") as z:
+        z.writestr("garment.pac", build_shirt())
+        z.writestr("print.png", png())
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("garment.zpac", b"MDPERSONALHEADER" + inner.getvalue())
+    return path

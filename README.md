@@ -3,7 +3,7 @@
 Blender add-on that brings Marvelous Designer style sewing to Blender.
 It is being rebuilt after the original source was lost, so expect gaps.
 
-**Works now:** importing `.zprj` and `.zpac` garments with their sewing, Auto Sew, Segment Sewing,
+**Works now:** importing `.zprj` and `.zpac` garments with their sewing and fabrics, Auto Sew, Segment Sewing,
 Free Sewing, M:N sewing, Edit Sewing, and quad retopo from UV islands.
 
 ## Sewing by hand
@@ -22,6 +22,9 @@ tool is running, and while Stitcher is picked in the 3D View toolbar.
 **Import Sewing** reads the exact seams from the MD project (importing a garment does
 this for you). **Auto Sew** works without one, by pairing edges that touch. Nothing is
 joined until you press **Sew Garment**, or **Sew All Garments**.
+
+Fabrics come in as materials with their colors and textures at real size, on a second
+UV map called "Fabric". Their physical values are kept on each material as `md_physics`.
 
 Stitcher is not affiliated with or endorsed by CLO Virtual Fashion.
 

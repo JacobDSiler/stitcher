@@ -34,7 +34,7 @@ class Stats:
         if self.refused:
             extras.append(f"{self.refused} joins skipped to avoid collapsing an edge")
         if self.crowded_edges:
-            extras.append(f"{self.crowded_edges} edges now have more than two faces")
+            extras.append(f"{self.crowded_edges} edges now join more than two faces, where cloth is sewn on top of cloth")
         if self.failed:
             extras.append(f"{self.failed} seams could not be sewn")
         return ". ".join([text] + extras)
@@ -101,7 +101,7 @@ def guess_reversed(props, ids_a, ids_b):
     return True
 
 
-def create_pair(scene, ids_a, ids_b, is_reversed=None, is_md=False, flips=None):
+def create_pair(scene, ids_a, ids_b, is_reversed=None, is_md=False, flips=None, color=None):
     """Define a sewing. Returns the pair, or None if it makes no sense.
 
     ``flips`` is (flags for a, flags for b) when the user has chosen which
@@ -126,7 +126,8 @@ def create_pair(scene, ids_a, ids_b, is_reversed=None, is_md=False, flips=None):
     pair.is_directed = flips is not None
     pair.is_reversed = is_reversed
     pair.is_md = is_md
-    color = next_color(scene)
+    if color is None:
+        color = next_color(scene)
     for i in ids_a + ids_b:
         resolve_segment_ref(props, i).color_index = color
     from . import drawing
@@ -290,11 +291,15 @@ class _Groups:
 
 
 def md_gap_limit(obj):
-    """MD sometimes sews points that are not touching; leave those open."""
+    """Sides further apart than this are left open.
+
+    MD leaves up to a couple of centimetres on a draped garment. More than
+    this means the garment was saved before its pieces were brought together.
+    """
     corners = [obj.matrix_world @ Vector(c) for c in obj.bound_box]
     low = [min(c[i] for c in corners) for i in range(3)]
     high = [max(c[i] for c in corners) for i in range(3)]
-    return 0.005 * (Vector(high) - Vector(low)).length
+    return 0.03 * (Vector(high) - Vector(low)).length
 
 
 def _join_objects(context, objects):
