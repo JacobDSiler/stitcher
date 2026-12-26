@@ -280,15 +280,19 @@ def _draw_names():
     blf.size(0, 12 * scale)
     blf.enable(0, blf.SHADOW)
     blf.shadow(0, 3, 0, 0, 0, 0.9)
+    drawn = []  # where names already are: stacked patterns would write over each other
     for name, g in garments.items():
         _turn, shift = g.matrices()
-        for p in np.nonzero(g.used)[0].tolist():
+        for p in sorted(np.nonzero(g.used)[0].tolist(), key=lambda p: (name, p) not in flat.selected):
             x0, y0 = region.view2d.view_to_region(*shift[p], clip=False)
             x1, _y = region.view2d.view_to_region(shift[p][0] + (g.high[p] - g.low[p])[0] / g.unit, shift[p][1], clip=False)
             chosen = (name, p) in flat.selected
             width, height = blf.dimensions(0, g.names[p])
             if not chosen and (width > x1 - x0 or p in g.hidden):
                 continue
+            if not chosen and any(abs(x0 - x) < (width + w) / 2 and abs(y0 - y) < 1.3 * height for x, y, w in drawn):
+                continue
+            drawn.append((x0, y0, width))
             blf.color(0, *((*SELECTED, 1.0) if chosen else (1, 1, 1, 0.85)))
             blf.position(0, x0 - width / 2, y0 - height / 2, 0)
             blf.draw(0, g.names[p])

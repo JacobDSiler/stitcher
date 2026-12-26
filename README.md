@@ -28,6 +28,23 @@ UV map called "Fabric". Their physical values are kept on each material as `md_p
 
 Stitcher is not affiliated with or endorsed by CLO Virtual Fashion.
 
+## The 2D pattern window
+
+"2D Pattern Window" in the Stitcher tab opens the flat patterns beside the 3D view, as in
+Marvelous Designer. Patterns are at true size, with their prints, seams and notches.
+
+- Click a pattern in either view to pick it in both. Shift adds more.
+- Drag or press G to move a pattern, R to turn it (Ctrl: 15 degree steps), Home to see everything.
+- B, N and M start Edit, Segment and Free Sewing. Start a seam in one view and finish it in the other.
+- Arranging the sheet never changes the garment or its UVs. Ctrl+Z works as usual.
+
+Pattern shapes can't be edited there yet.
+
+## From MD file to game asset
+
+"MD File to Game Asset" imports a .zprj or .zpac, sews it, builds a low-poly quad mesh, packs the UVs
+and bakes the textures, with a progress bar and Esc to cancel.
+
 ## Working on it
 
 GitHub is the source of truth. Every push is tested in Blender 4.0, 4.5 and 5.3,

@@ -329,9 +329,9 @@ class STITCHER_PT_sheet(bpy.types.Panel):
 def _header(self, context):
     if context.mode == "OBJECT" and flat.is_window(context.area):
         row = self.layout.row(align=True)
-        row.operator("stitcher.edit_sewing", text="Edit (B)")
-        row.operator("stitcher.sew_segments", text="Segment (N)")
-        row.operator("stitcher.free_sewing", text="Free (M)")
+        row.operator("stitcher.edit_sewing", text="Edit")
+        row.operator("stitcher.sew_segments", text="Segment")
+        row.operator("stitcher.free_sewing", text="Free")
 
 
 classes = (
