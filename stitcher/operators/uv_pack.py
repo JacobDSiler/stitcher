@@ -214,7 +214,13 @@ def pack_objects_with_relax(objs, mode, res, rotation="FLIP", fill="TIGHT", rela
 def pack_objects(objs, mode="PER_GARMENT", res=2048, density_cm=10.0, detail_boost=1.5,
                  rotate=False, padding=8, uniform=True, fill="RECT", rotation="FLIP"):
     """Re-lay out the UVs of the given retopo objects. Returns a report dict."""
-    import numpy as np
+    data = read_islands(objs, detail_boost)
+    plan = plan_layout(data, mode, res, density_cm, rotate, padding, uniform, fill, rotation)
+    return write_layout(objs, data, plan, res, detail_boost)
+
+
+def read_islands(objs, detail_boost=1.5):
+    """[(UVs, islands)] per object."""
     data = []
     for ob in objs:
         a, isl = _islands(ob)
@@ -223,19 +229,24 @@ def pack_objects(objs, mode="PER_GARMENT", res=2048, density_cm=10.0, detail_boo
         for p, d in isl.items():
             n = (det.get(p % 1000, 0.0) / dmax) if dmax > 1e-9 else 0.0
             d["mult"] = 1.0 + (detail_boost - 1.0) * n
-        data.append((ob, a, isl))
+        data.append((a, isl))
+    return data
 
+
+def plan_layout(data, mode, res, density_cm=10.0, rotate=False, padding=8, uniform=True,
+                fill="TIGHT", rotation="FLIP"):
+    """Find a place for every island. Does not touch Blender's data."""
     def rects_of(items, scale):
         return [((i, p), d["size"][0] * d["mult"] * scale, d["size"][1] * d["mult"] * scale)
                 for i, p, d in items]
 
-    all_items = [(i, p, d) for i, (_ob, _a, isl) in enumerate(data) for p, d in isl.items()]
+    all_items = [(i, p, d) for i, (_a, isl) in enumerate(data) for p, d in isl.items()]
     placements = {}           # (obj i, pattern) -> (tile, x, y, rot, scale_px_per_m)
     tiles_used = {}
     shaped = fill == "TIGHT"
     angles = uv_fill.ROTATIONS.get(rotation, [0.0])
     if shaped:
-        for i, (_ob, a, isl) in enumerate(data):
+        for i, (a, isl) in enumerate(data):
             for p, d in isl.items():
                 d["P"] = a[d["idx"]] - d["mn"]
                 d["hires"], d["cm"] = uv_fill.build_hires(d["P"], d["fstart"], d["flen"])
@@ -304,8 +315,14 @@ def pack_objects(objs, mode="PER_GARMENT", res=2048, density_cm=10.0, detail_boo
             its = [x for x in all_items if x[0] == i]
             base += commit_group(its, density_cm * 100.0, base)
 
-    # write the UVs back
-    for i, (ob, a, isl) in enumerate(data):
+    return placements, tiles_used, shaped
+
+
+def write_layout(objs, data, plan, res, detail_boost=1.5):
+    """Put a planned layout on the meshes. Returns a report dict."""
+    import numpy as np
+    placements, tiles_used, shaped = plan
+    for i, (ob, (a, isl)) in enumerate(zip(objs, data)):
         out = a.copy()
         for p, d in isl.items():
             tile, x, y, rot, s = placements[(i, p)]
@@ -327,7 +344,7 @@ def pack_objects(objs, mode="PER_GARMENT", res=2048, density_cm=10.0, detail_boo
     tiles = sorted(tiles_used)
     sc = [v[4] for k, v in placements.items() if k != "shrunk"]
     used = sum(d["area"] * d["mult"] ** 2 * placements[(i, p)][4] ** 2
-               for i, (_o, _a, isl) in enumerate(data) for p, d in isl.items())
+               for i, (_a, isl) in enumerate(data) for p, d in isl.items())
     coverage = used / (max(len(tiles), 1) * res * res)
     return dict(coverage=float(coverage), tiles=[1001 + t[0] + 10 * t[1] for t in map(_tile_offset, tiles)],
                 px_per_cm=float(np.mean(sc)) / 100.0, detail_boost=detail_boost,

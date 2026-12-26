@@ -715,7 +715,8 @@ def bake_object_steps(P, context, low, src, outdir, bk, sc, written, progress):
              for i, p in enumerate(patterns)}
     # baked texels per metre of cloth, and the usual length of a retopo edge
     tri = uv0[np.cumsum(lt)[:, None] - lt[:, None] + np.arange(3)]
-    flat = np.abs(np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])).sum() * np.where(lt == 4, 2, 1).mean() / 2
+    u, v = tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0]
+    flat = np.abs(u[:, 0] * v[:, 1] - u[:, 1] * v[:, 0]).sum() * np.where(lt == 4, 2, 1).mean() / 2
     size = np.empty(len(lt))
     me.polygons.foreach_get("area", size)
     per_metre = res * math.sqrt(flat / max(size.sum(), 1e-12))

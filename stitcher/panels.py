@@ -22,6 +22,9 @@ class STITCHER_PT_main(bpy.types.Panel):
         # Import an MD garment (mesh + sewing data in one step)
         row = layout.row()
         row.operator("stitcher.import_md", text="Import MD Garment", icon="IMPORT")
+        row = layout.row()
+        row.scale_y = 1.4
+        row.operator("stitcher.whole_garment", icon="CHECKMARK")
 
         # Imports still being read
         from .operators.import_md import draw_jobs
@@ -93,6 +96,116 @@ class STITCHER_PT_main(bpy.types.Panel):
             row.operator("stitcher.one_click_sew", icon="AUTOMERGE_ON")
             if waiting:
                 layout.operator("stitcher.sew_all_v2", text="Sew All Garments")
+
+
+def _is_garment(obj):
+    return obj is not None and obj.type == "MESH" and "md_pattern" in obj.data.attributes
+
+
+class STITCHER_PT_retopo(bpy.types.Panel):
+    """Quads from the patterns, and one finished asset from the quads."""
+
+    bl_label = "Retopo & Finish"
+    bl_idname = "STITCHER_PT_retopo"
+    bl_space_type = "VIEW_3D"
+    bl_region_type = "UI"
+    bl_category = "Stitcher"
+
+    @classmethod
+    def poll(cls, context):
+        return _is_garment(context.active_object)
+
+    def draw(self, context):
+        layout = self.layout
+        scene = context.scene
+        done = "stitcher_source" in context.active_object
+        col = layout.column()
+        col.scale_y = 1.4
+        if not done:
+            col.operator("stitcher.retopo_native", text="Retopo", icon="MOD_REMESH")
+            row = layout.row(align=True)
+            row.operator("stitcher.retopo_density_group", text="Paint Density", icon="BRUSH_DATA")
+            row.operator("stitcher.retopo_auto_density", text="Auto Density", icon="LIGHT_AREA")
+            row = layout.row(align=True)
+            row.prop(scene, "stitcher_body", text="Avatar")
+            row.operator("stitcher.retopo_deform_density", text="Deformation", icon="ARMATURE_DATA")
+            return
+        col.operator("stitcher.make_game_ready", text="Make Game-Ready", icon="CHECKMARK")
+        row = layout.row(align=True)
+        row.operator("stitcher.retopo_relax", text="Relax & Snap", icon="SNAP_ON")
+        row.operator("stitcher.reduce_poly", text="Reduce", icon="MOD_DECIM")
+        layout.operator("stitcher.layer_clearance", icon="MOD_OFFSET")
+        layout.prop(scene, "stitcher_show_advanced",
+                    icon="TRIA_DOWN" if scene.stitcher_show_advanced else "TRIA_RIGHT", emboss=False)
+        if scene.stitcher_show_advanced:
+            col = layout.column(align=True)
+            col.operator("stitcher.relax_uvs", text="Relax UV Stretch", icon="MOD_SMOOTH")
+            col.operator("stitcher.pack_uvs", text="Pack UVs / UDIMs", icon="UV")
+            col.operator("stitcher.bake_maps", icon="RENDER_RESULT")
+            col.operator("stitcher.add_thickness", icon="MOD_SOLIDIFY")
+            col.operator("stitcher.rebuild_materials", text="Rebuild Materials", icon="MATERIAL")
+            layout.prop(scene, "stitcher_bake_dir", text="Folder")
+
+
+class STITCHER_PT_findings(bpy.types.Panel):
+    """Buttons and other findings: place game-ready trims on the garment."""
+
+    bl_label = "Buttons & Trims"
+    bl_idname = "STITCHER_PT_findings"
+    bl_space_type = "VIEW_3D"
+    bl_region_type = "UI"
+    bl_category = "Stitcher"
+    bl_options = {"DEFAULT_CLOSED"}
+
+    def draw(self, context):
+        from .operators import findings
+        layout = self.layout
+        sc = context.scene
+        layout.label(text=f"{len(findings._all_findings())} in the scene", icon="DOT")
+        layout.operator("stitcher.finding_from_md", text="Buttons from MD Project", icon="IMPORT")
+        col = layout.column(align=True)
+        col.prop(sc, "stitcher_f_kind", text="")
+        row = col.row(align=True)
+        row.prop(sc, "stitcher_f_tier", text="")
+        row.prop(sc, "stitcher_f_color", text="")
+        col.prop(sc, "stitcher_f_dia")
+        row = layout.row(align=True)
+        row.scale_y = 1.4
+        row.operator("stitcher.finding_place", text="Place", icon="MOUSE_LMB").row = False
+        row.operator("stitcher.finding_place", text="Place Row", icon="ALIGN_JUSTIFY").row = True
+        layout.prop(sc, "stitcher_f_count")
+        layout.operator("stitcher.finding_add_custom", text="Add Selected Mesh as Custom", icon="ADD")
+        row = layout.row(align=True)
+        row.operator("stitcher.finding_snap", text="Snap to Garment", icon="SNAP_ON")
+        row.operator("stitcher.finding_merge", text="Merge", icon="AUTOMERGE_ON")
+        layout.operator("stitcher.finding_clear", text="Remove All", icon="TRASH")
+
+
+class STITCHER_PT_garments(bpy.types.Panel):
+    """Which patterns belong to which garment."""
+
+    bl_label = "Garments in This Mesh"
+    bl_idname = "STITCHER_PT_garments"
+    bl_space_type = "VIEW_3D"
+    bl_region_type = "UI"
+    bl_category = "Stitcher"
+    bl_options = {"DEFAULT_CLOSED"}
+
+    @classmethod
+    def poll(cls, context):
+        return _is_garment(context.active_object) and "stitcher_source" not in context.active_object
+
+    def draw(self, context):
+        from .operators.garments import garment_summary
+        layout = self.layout
+        for g, patterns in garment_summary(context.active_object).items():
+            layout.label(text=f"Garment {g + 1}: {len(patterns)} patterns")
+        row = layout.row(align=True)
+        row.operator("stitcher.garment_detect", text="Detect", icon="VIEWZOOM")
+        row.operator("stitcher.garment_split", text="Split", icon="MOD_BUILD")
+        row = layout.row(align=True)
+        row.operator("stitcher.garment_select", text="Select", icon="RESTRICT_SELECT_OFF")
+        row.operator("stitcher.garment_assign", text="Assign Selected", icon="ADD")
 
 
 class STITCHER_PT_seam_points(bpy.types.Panel):
@@ -325,11 +438,11 @@ class STITCHER_PT_loops(bpy.types.Panel):
                 op.loop_index = loop.loop_id
 
 
-class STITCHER_PT_retopo(bpy.types.Panel):
+class STITCHER_PT_island_retopo(bpy.types.Panel):
     """Seam-aware quad retopology from UV pattern islands."""
 
-    bl_label = "Retopo"
-    bl_idname = "STITCHER_PT_retopo"
+    bl_label = "Retopo from UV Islands"
+    bl_idname = "STITCHER_PT_island_retopo"
     bl_parent_id = "STITCHER_PT_main"
     bl_space_type = "VIEW_3D"
     bl_region_type = "UI"
@@ -339,7 +452,7 @@ class STITCHER_PT_retopo(bpy.types.Panel):
     @classmethod
     def poll(cls, context):
         obj = context.active_object
-        return obj is not None and obj.type == "MESH"
+        return obj is not None and obj.type == "MESH" and not _is_garment(obj)
 
     def draw(self, context):
         layout = self.layout
@@ -380,13 +493,16 @@ class STITCHER_PT_retopo(bpy.types.Panel):
 
 classes = (
     STITCHER_PT_main,
+    STITCHER_PT_retopo,
+    STITCHER_PT_findings,
+    STITCHER_PT_garments,
     STITCHER_PT_seam_points,
     STITCHER_PT_pairs,
     STITCHER_PT_auto_sew_settings,
     STITCHER_PT_seam_list,
     STITCHER_PT_display,
     STITCHER_PT_loops,
-    STITCHER_PT_retopo,
+    STITCHER_PT_island_retopo,
 )
 
 

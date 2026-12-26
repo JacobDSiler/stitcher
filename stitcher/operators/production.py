@@ -15,7 +15,7 @@ from bpy_extras.io_utils import ImportHelper
 
 from .. import fabrics, jobs
 from ..reg import safe_register_classes, safe_unregister_classes
-from . import bake_maps, clearance as clearance_op, reduce as reduce_op, retopo_native, thickness, uv_pack
+from . import bake_maps, clearance as clearance_op, reduce as reduce_op, retopo_native, thickness, uv_pack, uv_relax
 
 QUALITY = [
     ("PREVIEW", "Preview (1K)", "Quick look: 1024 px"),
@@ -244,14 +244,23 @@ def game_ready_steps(objs, S, low=0.0, high=1.0):
         except Exception as error:
             problems.append(f"layers not separated ({error})")
 
-    yield jobs.Note("Laying out UVs", at(0.05))
     # Every garment has its own textures, so each may fill its own square
-    for group in [objs] if S.udim else [[o] for o in objs]:
-        rep = uv_pack.pack_objects_with_relax(
-            group, "PER_GARMENT" if S.udim else "SINGLE", res,
-            rotation="FLIP" if S.grain else "R90", relax=S.relax_uv)
+    rotation = "FLIP" if S.grain else "R90"
+    mode = "PER_GARMENT" if S.udim else "SINGLE"
+    groups = [objs] if S.udim else [[o] for o in objs]
+    for i, group in enumerate(groups):
+        if S.relax_uv:
+            for o in group:
+                uv_relax.relax_object_uvs(o, 20, 1.0)
+        islands = uv_pack.read_islands(group)
+        plan = yield jobs.Work(
+            "Laying out UVs", at(0.05 + 0.05 * i / len(groups)), at(0.05 + 0.05 * (i + 1) / len(groups)),
+            lambda progress, islands=islands: uv_pack.plan_layout(islands, mode, res, rotation=rotation))
+        uv_pack.write_layout(group, islands, plan, res)
         for o in group:
-            o["stitcher_pack_cfg"] = json.dumps(rep["cfg"])
+            o["stitcher_pack_cfg"] = json.dumps(dict(
+                mode=mode, res=res, density_cm=10.0, detail_boost=1.5, rotate=False, padding=8,
+                uniform=True, fill="TIGHT", rotation=rotation))
 
     materials = 0
     outdir = bake_maps.resolve_output_dir(context.scene.stitcher_bake_dir)

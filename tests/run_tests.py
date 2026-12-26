@@ -11,6 +11,7 @@ import unittest
 
 import bpy
 import numpy as np
+from mathutils import Vector
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [ROOT, os.path.join(ROOT, "tests")]
@@ -909,6 +910,89 @@ class ExactProject(Case):
         self.assertAlmostEqual(size[0], 0.1)
         self.assertAlmostEqual(size[1], 0.05)
         self.assertEqual(self.obj.data.uv_layers.active.name, "UVMap")
+
+
+class GameReady(Case):
+    """From an MD file to a finished asset."""
+
+    def setUp(self):
+        super().setUp()
+        self.folder = tempfile.mkdtemp()
+        self.path = fake_md.write_shirt(os.path.join(self.folder, "shirt.zprj"))
+        self.scene.stitcher_bake_dir = os.path.join(self.folder, "maps")
+
+    def imported(self):
+        bpy.ops.stitcher.import_md("EXEC_DEFAULT", filepath=self.path)
+        return bpy.context.view_layer.objects.active
+
+    def retopo(self, obj):
+        select(obj)
+        self.assertEqual(bpy.ops.stitcher.retopo_native(quality="CUSTOM", edge_length=0.12), {"FINISHED"})
+        return bpy.data.objects["shirt_Retopo"]
+
+    def check_quads(self, quads):
+        patterns = {a.value for a in quads.data.attributes["md_pattern"].data}
+        self.assertEqual(patterns, {0, 1, 2})
+        counts = edge_face_counts(quads)
+        self.assertEqual((counts > 2).sum(), 0)
+        # Open edges: the tube's two rims and the patch, never the side seams
+        rims = [e for e, c in zip(quads.data.edges, counts) if c == 1]
+        faces = [p for p in quads.data.polygons if quads.data.attributes["md_pattern"].data[p.index].value < 2]
+        tube = {v for p in faces for v in p.vertices}
+        heights = [quads.data.vertices[v].co.z for v in tube]
+        for e in rims:
+            if set(e.vertices) <= tube:
+                z = quads.data.vertices[e.vertices[0]].co.z
+                self.assertTrue(min(abs(z - min(heights)), abs(z - max(heights))) < 1e-4)
+
+    def test_retopo_joins_the_seams(self):
+        self.check_quads(self.retopo(self.imported()))
+
+    def test_retopo_is_the_same_after_sewing(self):
+        before = len(self.retopo(self.imported()).data.polygons)
+        for o in list(bpy.data.objects):
+            bpy.data.objects.remove(o)
+        properties.clear_all(self.scene)
+        obj = self.imported()
+        bpy.ops.stitcher.one_click_sew()
+        quads = self.retopo(obj)
+        self.check_quads(quads)
+        self.assertEqual(len(quads.data.polygons), before)
+
+    def test_button_sits_on_the_cloth(self):
+        obj = self.imported()
+        button, = [o for o in obj.children if "stitcher_finding" in o]
+        self.assertAlmostEqual(button["stitcher_finding_d_mm"], 20.0, 1)
+        ok, near, normal, _i = obj.closest_point_on_mesh(button.matrix_world.translation)
+        self.assertLess((near - button.matrix_world.translation).length, 0.002)
+        up = button.matrix_world.to_3x3().col[2].normalized()
+        self.assertGreater(up.dot(button.matrix_world.translation * Vector((1, 1, 0))), 0)
+
+    def test_patterns_face_the_same_way(self):
+        obj = self.imported()
+        for poly in obj.data.polygons:
+            out = poly.center.copy()
+            out.z = 0
+            self.assertGreater(poly.normal.dot(out), 0)
+
+    def test_whole_file_in_one_go(self):
+        result = bpy.ops.stitcher.whole_garment("EXEC_DEFAULT", filepath=self.path, quality="PREVIEW")
+        self.assertEqual(result, {"FINISHED"})
+        shell = bpy.data.objects["shirt_Retopo_Thick"]
+        self.assertFalse(shell.hide_get())
+        material, = shell.data.materials
+        self.assertEqual(material.name, "shirt_Retopo_Mat")
+        maps = sorted(f.split("_")[-1] for f in os.listdir(self.scene.stitcher_bake_dir))
+        self.assertEqual(maps, ["AO.1001.png", "BaseColor.1001.png", "Normal.1001.png"])
+        # The patch is red, the shirt is grey: both must be in the baked color
+        image = next(n.image for n in material.node_tree.nodes if n.type == "TEX_IMAGE" and n.label == "BaseColor")
+        px = np.empty(len(image.pixels), np.float32)
+        image.pixels.foreach_get(px)
+        px = px.reshape(-1, 4)
+        self.assertGreater(((px[:, 0] > 0.9) & (px[:, 1] < 0.1)).sum(), 500)
+        self.assertGreater((np.abs(px[:, :3] - 0.5).max(1) < 0.03).sum(), 5000)
+        for kind in (bpy.data.objects, bpy.data.materials, bpy.data.images, bpy.data.meshes):
+            self.assertFalse([d.name for d in kind if d.name.startswith("_bake")])
 
 
 class Handler(Case):

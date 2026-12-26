@@ -197,6 +197,14 @@ def _tagged_fabric(name, color, textures=()):
     }
 
 
+def disc(centre, radius, lift=2.0):
+    out = centre * np.array([1, 0, 1]) / np.linalg.norm(centre * np.array([1, 0, 1]))
+    side = np.array([out[2], 0, -out[0]])
+    turn = np.linspace(0, 2 * np.pi, 24, endpoint=False)
+    ring = radius * (np.cos(turn)[:, None] * side + np.sin(turn)[:, None] * np.array([0, 1, 0]))
+    return np.concatenate([centre + out * lift + ring, centre + out * (lift + 3) + ring])
+
+
 def build_shirt(columns=8, rows=12):
     """The tube again, with a patch sewn to points in the middle of the front.
 
@@ -228,7 +236,12 @@ def build_shirt(columns=8, rows=12):
         ],
         "mapPatternEditor": {
             "mapPatternList": {"listPattern": [
-                {"enPatternType": 2},
+                {   # a button on the front, 2 mm above it
+                    "enPatternType": 2, "uiButtonHeadStyleIndex": 0,
+                    "baPosition3D": disc(draped[tris[40]].mean(0), 10.0).astype("<f4").tobytes(),
+                    "listButtonSewingArea": [{"enAttachedSide": 0, "mapCenter": {
+                        "uiPatternSelfIndex": 1, "iTriIndex": 40, "v3ABC": (1 / 3, 1 / 3, 1 / 3)}}],
+                },
                 _tagged_pattern("Front", front, tris, draped),
                 _tagged_pattern("Spare", front, tris, flat),
                 _tagged_pattern("Back", front, tris, drape(front, math.pi)),
