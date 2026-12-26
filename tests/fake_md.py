@@ -84,3 +84,35 @@ def write(path, **size):
         # MD Personal puts its own header in front of the inner zip.
         z.writestr("garment.zpac", b"MDPERSONALHEADER" + inner.getvalue())
     return path
+
+
+def build_tiers(tiers=4, columns=8, rows=6, strangers=0):
+    """A tiered skirt: many pieces, sewn at the sides and to the next tier.
+
+    ``strangers`` adds seams that belong to no piece, as when the file also
+    holds sewing for patterns that were never arranged.
+    """
+    flat, tris, index = panel(columns, rows, 300.0, 100.0)
+    left = [index[(0, r)] for r in range(rows + 1)]
+    right = [index[(columns, r)] for r in range(rows + 1)]
+    bottom = [index[(c, 0)] for c in range(columns + 1)]
+    top = [index[(c, rows)] for c in range(columns + 1)]
+    parts = []
+    for k in range(tiers):
+        for side, start in (("Front", 0.0), ("Back", math.pi)):
+            position = drape(flat, start)
+            position[:, 1] += 100.0 * k
+            offset = np.array([400 * len(parts), 0], "<f4")
+            parts.append(_pattern(f"{side}{k}", flat + offset, tris, position))
+    # One record per actual sewing: both sides of the tube, front and back tops
+    seams = [_seam(right, left)] * (2 * tiers) + [_seam(top, bottom)] * (2 * tiers - 2)
+    for k in range(strangers):
+        run = list(range(k, k + 5))
+        seams.append(_seam(run, [i * 1 + 3 for i in run][::-1]))
+    return b"".join(parts + seams)
+
+
+def write_tiers(path, **size):
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("garment.pac", build_tiers(**size))
+    return path

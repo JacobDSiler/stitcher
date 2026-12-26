@@ -621,6 +621,7 @@ class MagicSew(Case):
         obj = self.load()
         bpy.ops.stitcher.clear_boundaries()
         obj.stitcher_md_project = ""
+        self.assertFalse(bpy.ops.stitcher.import_sewing.poll())
         before = len(obj.data.vertices)
         self.assertEqual(magic_run.project_path(bpy.context, obj), None)
         self.assertEqual(bpy.ops.stitcher.one_click_sew(), {"FINISHED"})
@@ -649,6 +650,100 @@ class MagicSew(Case):
         longest = max((quads.data.vertices[a].co - quads.data.vertices[b].co).length
                       for a, b in (e.vertices for e in quads.data.edges))
         self.assertLess(longest, 0.15)  # a twisted seam would stretch across
+
+
+class ImportAndSewing(Case):
+    def tube(self, **size):
+        return fake_md.write(os.path.join(tempfile.mkdtemp(), "tube.zprj"), **size)
+
+    def job(self, path):
+        from stitcher.operators import import_md
+
+        return import_md, import_md.ImportJob(
+            path, unit_scale=0.001, include_unarranged=False, fix_normals=True)
+
+    def test_background_reading_matches_a_direct_import(self):
+        path = self.tube()
+        module, job = self.job(path)
+        job.thread.join(20)
+        self.assertTrue(job.finished and job.error is None)
+        self.assertGreater(job.share, 0.6)
+        job.close()
+        self.assertEqual(len(job.data["runs"]), 2)
+        self.assertEqual(module.ImportJob.running, [])
+        bpy.ops.stitcher.import_md(filepath=path)
+        obj = bpy.context.view_layer.objects.active
+        co = np.zeros(len(obj.data.vertices) * 3, dtype=np.float32)
+        obj.data.vertices.foreach_get("co", co)
+        np.testing.assert_allclose(co.reshape(-1, 3), job.data["verts"], atol=1e-6)
+        self.assertEqual(len(self.scene.sew_pairs), 2)
+
+    def test_many_identical_pieces(self):
+        """Tiers repeat the same record; every copy must be sewn."""
+        path = fake_md.write_tiers(os.path.join(tempfile.mkdtemp(), "skirt.zpac"), tiers=5)
+        bpy.ops.stitcher.import_md(filepath=path)
+        obj = bpy.context.view_layer.objects.active
+        self.assertEqual(len(self.scene.sew_pairs), 5 * 2 + 4 * 2)
+        bpy.ops.stitcher.one_click_sew()
+        self.assertEqual(len(detection.boundary_loops(obj)), 2)
+        self.assertEqual(edge_face_counts(obj).max(), 2)
+
+    def test_seams_of_missing_pieces_do_not_hang(self):
+        import time
+
+        path = fake_md.write_tiers(
+            os.path.join(tempfile.mkdtemp(), "skirt.zpac"), tiers=20, columns=20, rows=12, strangers=100)
+        start = time.time()
+        bpy.ops.stitcher.import_md(filepath=path)
+        self.assertLess(time.time() - start, 10)
+        self.assertEqual(len([p for p in self.scene.sew_pairs]), 20 * 2 + 19 * 2)
+
+    def test_cancelling(self):
+        from stitcher.operators import import_md
+
+        def stop(label, share):
+            raise import_md.Cancelled
+
+        with self.assertRaises(import_md.Cancelled):
+            import_md.prepare_garment(self.tube(), 0.001, progress=stop)
+        self.assertEqual(len(bpy.data.objects), 0)
+
+    def test_bad_files_leave_a_log(self):
+        folder = tempfile.mkdtemp()
+        for name, content in (("junk.zprj", b"not a zip"), ("empty.zpac", b"")):
+            path = os.path.join(folder, name)
+            open(path, "wb").write(content)
+            with self.assertRaises(RuntimeError) as caught:
+                bpy.ops.stitcher.import_md(filepath=path)
+            self.assertIn(name, str(caught.exception))
+            self.assertIn(name, bpy.data.texts["Stitcher Import Log"].as_string())
+        self.assertEqual(len(bpy.data.objects), 0)
+
+    def test_import_sewing_keeps_seams_made_by_hand(self):
+        bpy.ops.stitcher.import_md(filepath=self.tube())
+        o = next(iter(outline.all_outlines(self.props).values()))
+        ids = outline.add_segments(bpy.context, [outline.Stretch(o, 0.3, 0.05), outline.Stretch(o, 5.4, 0.05)])
+        stitching.create_pair(self.scene, ids[:1], ids[1:], flips=([False], [True]))
+        detection.rebuild_segments(self.scene)
+        self.assertEqual(bpy.ops.stitcher.import_sewing(), {"FINISHED"})
+        self.assertEqual(sorted(p.is_md for p in self.scene.sew_pairs), [False, True, True])
+
+    def test_auto_sew_adds_only_what_is_missing(self):
+        bpy.ops.stitcher.import_md(filepath=self.tube())
+        self.assertEqual(bpy.ops.stitcher.auto_sew(), {"FINISHED"})
+        self.assertEqual(len(self.scene.sew_pairs), 2)
+        stitching.remove_pair(self.scene, 0)
+        bpy.ops.stitcher.auto_sew()
+        self.assertEqual([p.is_md for p in self.scene.sew_pairs], [True, False])
+        bpy.ops.stitcher.one_click_sew()
+        obj = bpy.context.view_layer.objects.active
+        self.assertEqual(len(detection.boundary_loops(obj)), 2)
+
+    def test_import_sewing_after_sewing_does_no_harm(self):
+        bpy.ops.stitcher.import_md(filepath=self.tube())
+        bpy.ops.stitcher.one_click_sew()
+        self.assertEqual(bpy.ops.stitcher.import_sewing(), {"CANCELLED"})
+        self.assertEqual(len(self.scene.sew_pairs), 2)
 
 
 class SeveralGarments(Case):

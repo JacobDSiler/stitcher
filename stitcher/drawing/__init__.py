@@ -53,6 +53,28 @@ def tag_dirty():
     redraw()
 
 
+_status = {"text": None}
+
+
+def set_status(context, text):
+    """Show a tool's hint in the status bar (None: Blender's own)."""
+    _status["text"] = text
+    context.workspace.status_text_set(text)
+
+
+def refresh_status():
+    """Redraw the status bar and panels, keeping any hint that is showing."""
+    workspace = bpy.context.workspace
+    if workspace is not None:
+        workspace.status_text_set(_status["text"])
+    redraw()
+    for window in bpy.context.window_manager.windows:
+        for area in window.screen.areas:
+            if area.type == "VIEW_3D":
+                for region in area.regions:
+                    region.tag_redraw()
+
+
 def redraw():
     wm = getattr(bpy.context, "window_manager", None)
     if wm is None:

@@ -89,7 +89,7 @@ def _read_pac_bytes(path):
     return _inner_pac(data)
 
 
-def parse_seam_pairs(path):
+def parse_seam_pairs(path, progress=None):
     """Extract sewing definitions from an MD project/garment file.
 
     Returns a list of seam pair dicts:
@@ -139,6 +139,8 @@ def parse_seam_pairs(path):
 
     current = {}
     for k, (pos, which) in enumerate(markers):
+        if progress and k % 50 == 0:
+            progress(k / len(markers))
         end = markers[k + 1][0] if k + 1 < len(markers) else min(len(pac), pos + 200000)
         side = _read_side(pos, end)
         current[which] = side
@@ -243,7 +245,7 @@ def _edge_ratio_ok(verts, rec):
     return 0.55 < ratio < 1.8
 
 
-def read_pac_meshes(path):
+def read_pac_meshes(path, progress=None):
     """Extract the draped garment meshes from a .zprj / .zpac / .pac.
 
     Returns a list (file order == MD pattern order) of dicts:
@@ -260,6 +262,8 @@ def read_pac_meshes(path):
     map_positions = [m.start() for m in re.finditer(rb"mapMesh2D", pac)]
     recs = []
     for k, s in enumerate(map_positions):
+        if progress:
+            progress(0.2 + 0.3 * k / len(map_positions))
         e = map_positions[k + 1] if k + 1 < len(map_positions) else len(pac)
         rec = _read_mesh2d_block(pac, s, e)
         if rec:
@@ -282,7 +286,9 @@ def read_pac_meshes(path):
 
     used = set()
     results = []
-    for rec in recs:
+    for done, rec in enumerate(recs):
+        if progress:
+            progress(0.5 + 0.5 * done / len(recs))
         n, s, e = rec["n"], rec["pos"], rec["end"]
         options = [x for x in cands[n] if x not in used]
 
@@ -383,6 +389,25 @@ def prep_mesh(obj):
 
     return {"P": P, "n": n, "bmask": bmask, "med": med,
             "island_origins": island_origins}
+
+
+def prep_arrays(P, tris, origins):
+    """``prep_mesh`` for a mesh whose pieces are known. Does not use bpy."""
+    import numpy as np
+
+    n = len(P)
+    edges = np.sort(np.concatenate([tris[:, [0, 1]], tris[:, [1, 2]], tris[:, [2, 0]]]), axis=1)
+    keys, counts = np.unique(edges[:, 0].astype(np.int64) * n + edges[:, 1], return_counts=True)
+    open_keys = keys[counts == 1]
+    bmask = np.zeros(n, dtype=bool)
+    bmask[open_keys // n] = True
+    bmask[open_keys % n] = True
+    gaps = np.linalg.norm(np.diff(P[: min(n, 8000)], axis=0), axis=1)
+    gaps = gaps[gaps > 1e-12]
+    if not len(gaps):
+        return None
+    return {"P": P, "n": n, "bmask": bmask, "med": float(np.median(gaps)),
+            "island_origins": [int(o) for o in origins], "exact": True}
 
 
 def group_seam_pairs(seam_pairs):
@@ -644,7 +669,7 @@ def split_wrapped(sp, min_len=4):
 
 
 def map_seams_to_mesh(obj, seam_pairs, cap_factor=2.0, samples=8,
-                      eased_factor=8.0):
+                      eased_factor=8.0, prep=None, progress=None):
     """Resolve all seam pairs onto obj's vertices — CONSENSUS mapping.
 
     Per-seam independent mapping suffers SHAPE ALIASING: two straight
@@ -667,12 +692,16 @@ def map_seams_to_mesh(obj, seam_pairs, cap_factor=2.0, samples=8,
     """
     import numpy as np
 
-    prep = prep_mesh(obj)
+    if prep is None:
+        prep = prep_mesh(obj)
     if prep is None:
         return [], len(seam_pairs)
     P, n, bmask, med = prep["P"], prep["n"], prep["bmask"], prep["med"]
     cap = cap_factor * med
     eased_cap = eased_factor * med
+    sizes = None
+    if prep.get("exact"):
+        sizes = np.diff(np.append(np.asarray(prep["island_origins"]), n))
 
     split_pairs = []
     for sp in seam_pairs:
@@ -687,7 +716,9 @@ def map_seams_to_mesh(obj, seam_pairs, cap_factor=2.0, samples=8,
     def _phase_c(origins):
         mapped_c = []  # candidate dicts for same-weld dedup
         out = []
-        for sp, mult, i0, i1, _cands in per_sig:
+        for done, (sp, mult, i0, i1, _cands) in enumerate(per_sig):
+            if progress:
+                progress(done / len(per_sig))
             a0 = np.asarray(i0)
             a1 = np.asarray(i1)
             m = min(len(a0), len(a1))
@@ -695,39 +726,36 @@ def map_seams_to_mesh(obj, seam_pairs, cap_factor=2.0, samples=8,
             span0 = int(a0.max() - a0.min())
             span1 = int(a1.max() - a1.min())
 
+            # Where could each side go? Its ends must be on open edges, and
+            # when piece sizes are known it must fit inside one piece.
+            def _places(idx):
+                o = np.asarray(origins)
+                ok = (o + idx.min() >= 0) & (o + idx.max() < n)
+                if sizes is not None:
+                    ok &= sizes > idx.max()
+                o = o[ok]
+                return o[bmask[o + idx[0]] & bmask[o + idx[-1]]]
+
             combos = []
-            for bs0 in origins:
-                v0 = a0 + bs0
-                if v0.min() < 0 or v0.max() >= n:
+            at0, at1 = _places(a0), _places(a1)
+            if not len(at0) or not len(at1):
+                continue
+            near = np.linalg.norm(P[at0 + a0[0]][:, None] - P[at1 + a1[0]][None], axis=2)
+            far = np.linalg.norm(P[at0 + a0[-1]][:, None] - P[at1 + a1[-1]][None], axis=2)
+            fits = (np.minimum(near, far) <= cap) & (np.maximum(near, far) <= eased_cap)
+            for row, col in zip(*np.nonzero(fits)):
+                v0 = a0 + at0[row]
+                v1 = a1 + at1[col]
+                o0, o1 = int(v0.min()), int(v1.min())
+                # self-map guard
+                if not (o0 + span0 < o1 or o1 + span1 < o0):
+                    midv = int(v0[len(v0) // 2])
+                    if 0 <= midv < n and bmask[midv]:
+                        continue
+                interior = float(np.linalg.norm(P[v0[ks]] - P[v1[ks]], axis=1).mean())
+                if interior > eased_cap:
                     continue
-                if not (bmask[int(v0[0])] and bmask[int(v0[-1])]):
-                    continue
-                for bs1 in origins:
-                    v1 = a1 + bs1
-                    if v1.min() < 0 or v1.max() >= n:
-                        continue
-                    if not (bmask[int(v1[0])] and bmask[int(v1[-1])]):
-                        continue
-
-                    o0, o1 = int(v0.min()), int(v1.min())
-                    # self-map guard
-                    if not (o0 + span0 < o1 or o1 + span1 < o0):
-                        midv = int(v0[len(v0) // 2])
-                        if 0 <= midv < n and bmask[midv]:
-                            continue
-
-                    pa = P[v0[ks]]
-                    pb = P[v1[ks]]
-                    d = np.linalg.norm(pa - pb, axis=1)
-                    d_first, d_last = float(d[0]), float(d[-1])
-                    if min(d_first, d_last) > cap:
-                        continue
-                    if max(d_first, d_last) > eased_cap:
-                        continue
-                    interior = float(d.mean())
-                    if interior > eased_cap:
-                        continue
-                    combos.append((interior, o0, o1, v0, v1))
+                combos.append((interior, o0, o1, v0, v1))
 
             if not combos:
                 continue
@@ -747,15 +775,22 @@ def map_seams_to_mesh(obj, seam_pairs, cap_factor=2.0, samples=8,
                 mapped_c.append(cd)
                 out.append(([int(x) for x in v0], [int(x) for x in v1], interior))
                 taken += 1
-                if taken >= 2:
+                # Identical pieces (ruffles, tiers) repeat the same record
+                if taken >= max(2, mult):
                     break
         return out
 
     # FAST PATH: island minima are exact pattern origins for unwelded
     # imports — map against them directly, no brute-force search at all.
+    # With ``exact`` origins (read from the project itself) a seam that does
+    # not fit belongs to a pattern that was not imported. Searching for it by
+    # brute force never ends on dense garments, and could only find a wrong
+    # place.
     island_origins = list(prep.get("island_origins", []))
     if island_origins:
         out = _phase_c(island_origins)
+        if prep.get("exact") or n > 100_000:
+            return out, len(groups)
         if len(out) >= max(1, len(groups) // 2):
             return out, len(groups)
 

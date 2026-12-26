@@ -23,10 +23,10 @@ class STITCHER_PT_main(bpy.types.Panel):
         row = layout.row()
         row.operator("stitcher.import_md", text="Import MD Garment", icon="IMPORT")
 
-        # THE magic button — whole pattern, one click
-        row = layout.row()
-        row.scale_y = 1.8
-        row.operator("stitcher.one_click_sew", text="Magic Sew", icon="AUTOMERGE_ON")
+        # Imports still being read
+        from .operators.import_md import draw_jobs
+
+        draw_jobs(self, context)
 
         # MD Link status — exact sewing data vs geometric inference
         import os as _os
@@ -46,6 +46,11 @@ class STITCHER_PT_main(bpy.types.Panel):
             else:
                 box.label(text=f"Missing: {name}", icon="ERROR")
             box.prop(obj, "stitcher_md_project", text="")
+
+        # Two ways to get sewing: exact from MD, or worked out from the mesh
+        row = layout.row(align=True)
+        row.operator("stitcher.import_sewing")
+        row.operator("stitcher.auto_sew")
 
         layout.separator()
 
@@ -77,21 +82,17 @@ class STITCHER_PT_main(bpy.types.Panel):
             row.operator("stitcher.sew_group", text="M:N Seg.")
             row.operator("stitcher.free_sewing_many", text="M:N Free")
 
-            # Quick stats from new sew_pairs
-            scene = context.scene
-            new_pairs = len(scene.sew_pairs)
-            new_sewn = sum(1 for p in scene.sew_pairs if p.is_sewn)
-            if new_pairs > 0:
+            pairs = context.scene.sew_pairs
+            waiting = sum(1 for p in pairs if not p.is_sewn)
+            if len(pairs):
                 layout.label(
-                    text=f"{new_pairs} pair{'s' if new_pairs != 1 else ''}, "
-                    f"{new_sewn} sewn",
-                    icon="LINKED",
+                    text=f"{waiting} to sew, {len(pairs) - waiting} sewn", icon="LINKED"
                 )
-
-            # Sew All button
-            if new_pairs > new_sewn:
-                row = layout.row()
-                row.operator("stitcher.sew_all_v2", text="Sew All", icon="MOD_SHRINKWRAP")
+            row = layout.row()
+            row.scale_y = 1.8
+            row.operator("stitcher.one_click_sew", icon="AUTOMERGE_ON")
+            if waiting:
+                layout.operator("stitcher.sew_all_v2", text="Sew All Garments")
 
 
 class STITCHER_PT_seam_points(bpy.types.Panel):
@@ -181,12 +182,11 @@ class STITCHER_PT_pairs(bpy.types.Panel):
 # NOTE: the legacy "Auto Sew (Advanced)" panel (Auto-Pair + legacy Sew All,
 # corner-segment 1:1 matching) has been retired from the UI. Its proximity
 # matcher produced crossed welds — long edges dragged across the garment —
-# on real garments. Magic Sew (MD-exact with geometric fallback) replaces
-# it. The operators remain registered for API/keymap compatibility.
+# on real garments. Import Sewing and Auto Sew replace it. The operators remain registered for API/keymap compatibility.
 class STITCHER_PT_auto_sew_settings(bpy.types.Panel):
-    """Settings that tune Magic Sew's geometric fallback."""
+    """Settings for Auto Sew and for joining."""
 
-    bl_label = "Magic Sew Settings"
+    bl_label = "Sewing Settings"
     bl_idname = "STITCHER_PT_auto_sew"
     bl_parent_id = "STITCHER_PT_main"
     bl_space_type = "VIEW_3D"

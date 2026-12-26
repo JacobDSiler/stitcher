@@ -172,7 +172,7 @@ def add_point(props, object_name, loop_id, ref):
     return point
 
 
-def find_corners(context, objects=None):
+def find_corners(context, objects=None, found=None):
     """Put segment points at the corners of ``objects`` (default: all)."""
     import bpy
 
@@ -188,7 +188,8 @@ def find_corners(context, objects=None):
         obj = bpy.data.objects.get(bounds.object_name)
         if obj is None:
             continue
-        for loop, data in zip(bounds.loops, boundary_loops(obj)):
+        loops = found[bounds.object_name] if found else boundary_loops(obj)
+        for loop, data in zip(bounds.loops, loops):
             for position in np.flatnonzero(data["turns"] > threshold).tolist():
                 add_point(props, bounds.object_name, loop.loop_id, loop.vertices[position])
     rebuild_segments(context.scene)
@@ -260,5 +261,5 @@ def detect_boundaries(context, objects):
     for obj in objects:
         if found[obj.name]:
             obj["stitcher_name"] = obj.name
-    find_corners(context, objects)
+    find_corners(context, objects, found)
     return sum(len(loops) for loops in found.values())

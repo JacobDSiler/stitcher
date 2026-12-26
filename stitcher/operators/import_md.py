@@ -5,7 +5,7 @@ Accepts either side of an MD export pair:
 
 - Pick the mesh export (.obj/.fbx): it is imported, and a sibling project
   file (.zprj/.zpac — same name first, else newest in the folder) is
-  linked automatically so Magic Sew uses exact MD sewing data.
+  linked automatically so its exact seams are used.
 - Pick the project file (.zprj/.zpac): the draped garment mesh is read
   straight out of the project (no OBJ/FBX needed) and the project is
   linked. Also works by dragging the file into the 3D viewport. If a
@@ -17,55 +17,68 @@ import makes a new object with its own project and seams.
 """
 
 import os
+import threading
+import traceback
 
 import bpy
-from bpy.props import BoolProperty, FloatProperty, StringProperty
+from bpy.props import BoolProperty, FloatProperty, IntProperty, StringProperty
 from bpy_extras.io_utils import ImportHelper
 
+from .. import drawing
 from ..reg import safe_register_classes, safe_unregister_classes
 
 MESH_EXTS = (".obj", ".fbx")
 PROJECT_EXTS = (".zprj", ".zpac")
 
 
-def build_garment_from_project(context, project, unit_scale,
-                               include_unarranged=False, fix_normals=True):
-    """Create one mesh object from the draped patterns in a .zprj/.zpac.
+class Cancelled(Exception):
+    pass
+
+
+def prepare_garment(project, unit_scale, include_unarranged=False,
+                    fix_normals=True, progress=None):
+    """Everything that can be done without touching Blender's data.
+
+    Runs in a background thread, so it must not use ``bpy``. ``progress`` is
+    called with (label, share done) and may raise ``Cancelled``.
 
     Patterns are concatenated in file order as contiguous vertex blocks
-    (unwelded islands) — the same shape an MD OBJ export has, so Magic Sew
-    maps seams exactly. MD is millimetres / Y-up; Blender gets
-    ``unit_scale`` and Z-up.
-    Patterns that were never arranged in 3D (MD leaves them flat in the 2D
-    window) are skipped unless ``include_unarranged``. With ``fix_normals``
-    each pattern whose faces point inward (e.g. collars draped "reversed")
-    is flipped outward.
+    (unwelded islands), the same shape an MD OBJ export has, so seams map
+    exactly. MD is millimetres and Y-up; Blender gets ``unit_scale`` and
+    Z-up. Patterns never arranged in 3D are skipped unless
+    ``include_unarranged``. ``fix_normals`` turns inward-facing patterns out.
 
-    Returns (object, info) — object is None if the project holds no
-    readable mesh; info has "skipped" and "flipped" pattern-name lists.
+    Returns a dict, or None if the project holds no readable mesh.
     """
     import numpy as np
     from .. import md_link
 
-    patterns = md_link.read_pac_meshes(project)
-    info = {"skipped": [], "flipped": []}
-    if not patterns:
-        return None, info
+    def step(label, low, high):
+        def report(share):
+            if progress:
+                progress(label, low + (high - low) * min(max(share, 0.0), 1.0))
+        report(0.0)
+        return report
 
-    # --- drop patterns still lying flat in the 2D window -----------------
+    patterns = md_link.read_pac_meshes(project, progress=step("Reading patterns", 0.0, 0.45))
+    if not patterns:
+        return None
+    skipped, flipped = [], []
+
     flat = [float(np.ptp(p["verts"][:, 2])) < 1e-3 for p in patterns]
     if not include_unarranged and not all(flat):
-        info["skipped"] = [p["name"] for p, f in zip(patterns, flat) if f]
+        skipped = [p["name"] for p, f in zip(patterns, flat) if f]
         patterns = [p for p, f in zip(patterns, flat) if not f]
 
-    # --- make every pattern face outward ---------------------------------
+    report = step("Arranging patterns", 0.45, 0.55)
     if fix_normals:
         allv = np.concatenate([p["verts"] for p in patterns]).astype(np.float64)
         cx, cz = float(allv[:, 0].mean()), float(allv[:, 2].mean())
         radius_floor = 0.05 * float(
             np.hypot(allv[:, 0] - cx, allv[:, 2] - cz).max() or 1.0
         )
-        for p in patterns:
+        for k, p in enumerate(patterns):
+            report(k / len(patterns))
             v = p["verts"].astype(np.float64)
             t = p["tris"].astype(np.int64)
             a, b, c = v[t[:, 0]], v[t[:, 1]], v[t[:, 2]]
@@ -80,51 +93,217 @@ def build_garment_from_project(context, project, unit_scale,
             sc = np.einsum("ij,ij->i", nrm, out)[use] / area[use] / rad[use]
             if float(np.average(sc, weights=area[use])) < -0.2:
                 p["tris"] = p["tris"][:, [0, 2, 1]]
-                info["flipped"].append(p["name"])
+                flipped.append(p["name"])
 
-    verts, tris, uvs, face_pat, names, origins = [], [], [], [], [], []
-    base = 0
     all_layout = np.concatenate([p["layout"] for p in patterns])
     lmin = all_layout.min(axis=0)
     lext = float((all_layout.max(axis=0) - lmin).max()) or 1.0
-
+    verts, tris, uvs, face_pat, origins, base = [], [], [], [], [], 0
     for k, p in enumerate(patterns):
         v = p["verts"].astype(np.float64)
         # Y-up (x, y, z) -> Z-up (x, -z, y), mm -> scene units
-        co = np.stack([v[:, 0], -v[:, 2], v[:, 1]], axis=1) * unit_scale
-        verts.append(co)
+        verts.append(np.stack([v[:, 0], -v[:, 2], v[:, 1]], axis=1) * unit_scale)
         tris.append(p["tris"].astype(np.int64) + base)
         uvs.append((p["layout"].astype(np.float64) - lmin) / lext)
         face_pat.append(np.full(len(p["tris"]), k, dtype=np.int32))
-        names.append(p["name"])
         origins.append(base)
-        base += len(co)
+        base += len(v)
+    tris, face_pat = np.concatenate(tris), np.concatenate(face_pat)
+    # Blender cannot hold collapsed or repeated triangles
+    corners = np.sort(tris, axis=1)
+    good = (corners[:, 0] != corners[:, 1]) & (corners[:, 1] != corners[:, 2])
+    order = np.lexsort(corners.T)
+    repeat = np.zeros(len(tris), dtype=bool)
+    repeat[order[1:]] = (corners[order[1:]] == corners[order[:-1]]).all(axis=1)
+    good &= ~repeat
+    tris, face_pat = tris[good], face_pat[good]
+    data = {
+        "name": os.path.splitext(os.path.basename(project))[0],
+        "verts": np.concatenate(verts),
+        "tris": tris,
+        "uvs": np.concatenate(uvs),
+        "face_pattern": face_pat,
+        "pattern_names": [p["name"] for p in patterns],
+        "origins": origins,
+        "skipped": skipped,
+        "flipped": flipped,
+        "seam_count": 0,
+        "runs": [],
+        "seam_note": "",
+    }
 
-    V = np.concatenate(verts)
-    F = np.concatenate(tris)
-    UV = np.concatenate(uvs)
-    FP = np.concatenate(face_pat)
+    # A garment is still useful if only its sewing cannot be read.
+    try:
+        pairs = md_link.parse_seam_pairs(project, progress=step("Reading sewing", 0.55, 0.65))
+        data["seam_count"] = len(pairs)
+        if pairs:
+            from .magic_run import complete_runs
 
-    stem = os.path.splitext(os.path.basename(project))[0]
-    mesh = bpy.data.meshes.new(stem)
-    mesh.from_pydata(V.tolist(), [], F.tolist())
+            mapped, _total = md_link.map_seams_to_mesh(
+                None, pairs, prep=md_link.prep_arrays(data["verts"], data["tris"], origins), progress=step("Matching seams", 0.65, 0.85)
+            )
+            data["runs"] = complete_runs(set(origins), len(data["verts"]), pairs, mapped)
+            count = len(data["runs"])
+            data["seam_note"] = (
+                f"{count} seams read from MD" if count else "none of its seams fit these patterns"
+            )
+    except Cancelled:
+        raise
+    except Exception as error:
+        traceback.print_exc()
+        data["seam_note"] = f"The sewing could not be read ({error})"
+    return data
+
+
+def create_garment(context, data):
+    """Turn prepared arrays into a mesh object in the scene."""
+    import numpy as np
+
+    verts, tris = data["verts"], data["tris"]
+    corners = tris.reshape(-1).astype(np.int32)
+    mesh = bpy.data.meshes.new(data["name"])
+    mesh.vertices.add(len(verts))
+    mesh.vertices.foreach_set("co", verts.astype(np.float32).reshape(-1))
+    mesh.loops.add(len(corners))
+    mesh.loops.foreach_set("vertex_index", corners)
+    mesh.polygons.add(len(tris))
+    mesh.polygons.foreach_set("loop_start", np.arange(0, len(corners), 3, dtype=np.int32))
+    try:
+        mesh.polygons.foreach_set("loop_total", np.full(len(tris), 3, dtype=np.int32))
+    except (AttributeError, TypeError, RuntimeError):
+        pass  # worked out from loop_start in newer versions
+    mesh.update(calc_edges=True)
 
     uv_layer = mesh.uv_layers.new(name="UVMap")
-    uv_layer.data.foreach_set("uv", UV[F.reshape(-1)].reshape(-1))
-
+    uv_layer.data.foreach_set("uv", data["uvs"][corners].astype(np.float32).reshape(-1))
     attr = mesh.attributes.new("md_pattern", "INT", "FACE")
-    attr.data.foreach_set("value", FP)
-    mesh.update()
-
-    obj = bpy.data.objects.new(stem, mesh)
+    attr.data.foreach_set("value", data["face_pattern"])
+    obj = bpy.data.objects.new(data["name"], mesh)
     context.scene.collection.objects.link(obj)
-    obj["md_pattern_names"] = names
-    obj["md_pattern_origins"] = origins
-    if info["skipped"]:
-        obj["md_skipped_patterns"] = info["skipped"]
-    if info["flipped"]:
-        obj["md_flipped_patterns"] = info["flipped"]
-    return obj, info
+    obj["md_pattern_names"] = data["pattern_names"]
+    obj["md_pattern_origins"] = data["origins"]
+    if data["skipped"]:
+        obj["md_skipped_patterns"] = data["skipped"]
+    if data["flipped"]:
+        obj["md_flipped_patterns"] = data["flipped"]
+    return obj
+
+
+LOG_NAME = "Stitcher Import Log"
+
+
+def write_log(project, problem):
+    """Describe a file that would not import, without including its contents."""
+    import datetime
+    import io
+    import zipfile
+
+    from .. import md_link
+
+    lines = [
+        f"Stitcher import log, {datetime.datetime.now():%Y-%m-%d %H:%M}",
+        f"Blender {bpy.app.version_string}",
+        f"File: {os.path.basename(project)}", "", "Problem:", problem.strip(), "",
+    ]
+    try:
+        raw = open(project, "rb").read()
+        lines.append(f"Size: {len(raw):,} bytes, starts with {raw[:16]!r}")
+
+        def listing(blob, indent):
+            at = blob.find(b"PK\x03\x04")
+            if at < 0:
+                lines.append(f"{indent}(not a zip)")
+                return
+            if at:
+                lines.append(f"{indent}(zip starts at byte {at})")
+            with zipfile.ZipFile(io.BytesIO(blob[at:])) as z:
+                for info in z.infolist()[:60]:
+                    lines.append(f"{indent}{info.filename}  {info.file_size:,}")
+                    if info.filename.lower().endswith(".zpac"):
+                        listing(z.read(info), indent + "    ")
+
+        listing(raw, "  ")
+        pac = md_link._read_pac_bytes(project) or b""
+        lines += ["", f"Garment data: {len(pac):,} bytes"]
+        for tag in ("mapMesh2D", "uiVertexCount2D", "uiTriangleCount", "baRest", "baTri",
+                    "baPosition3D", "mapFabricShape2D", "mapSeamLine0", "arrMeshPointIndex"):
+            lines.append(f"  {tag}: {pac.count(tag.encode())}")
+        lines.append(f"  readable patterns: {len(md_link.read_pac_meshes(project))}")
+    except Exception as error:
+        lines.append(f"Could not look inside the file: {error}")
+    text = bpy.data.texts.get(LOG_NAME) or bpy.data.texts.new(LOG_NAME)
+    text.clear()
+    text.write("\n".join(lines) + "\n")
+    return text
+
+
+# ---------------------------------------------------------------------------
+# Background jobs and the bar in the status bar
+# ---------------------------------------------------------------------------
+
+
+class ImportJob:
+    """Reads one project in a thread. Blender stays usable meanwhile."""
+
+    running = []
+
+    def __init__(self, project, **options):
+        self.project = project
+        self.label, self.share = "Opening file", 0.0
+        self.cancelled = False
+        self.data = self.error = None
+        self.finished = False
+        self.thread = threading.Thread(target=self._work, kwargs=options, daemon=True)
+        ImportJob.running.append(self)
+        self.thread.start()
+
+    def _progress(self, label, share):
+        if self.cancelled:
+            raise Cancelled
+        self.label, self.share = label, share
+
+    def _work(self, **options):
+        try:
+            self.data = prepare_garment(self.project, progress=self._progress, **options)
+        except Cancelled:
+            pass
+        except Exception:
+            self.error = traceback.format_exc()
+        self.finished = True
+
+    def close(self):
+        self.cancelled = True
+        if self in ImportJob.running:
+            ImportJob.running.remove(self)
+
+    @property
+    def text(self):
+        return f"{os.path.basename(self.project)}: {self.label}"
+
+
+class STITCHER_OT_cancel_import(bpy.types.Operator):
+    """Stop this import"""
+
+    bl_idname = "stitcher.cancel_import"
+    bl_label = "Cancel Import"
+    bl_options = {"INTERNAL"}
+
+    index: IntProperty()
+
+    def execute(self, context):
+        if 0 <= self.index < len(ImportJob.running):
+            ImportJob.running[self.index].cancelled = True
+        return {"FINISHED"}
+
+
+def draw_jobs(self, _context):
+    """Used by the status bar and by the Stitcher panel."""
+    for i, job in enumerate(ImportJob.running):
+        row = self.layout.row(align=True)
+        bar = row.row(align=True)
+        bar.ui_units_x = 16
+        bar.progress(factor=job.share, text=f"{job.text} {job.share:.0%}", type="BAR")
+        row.operator("stitcher.cancel_import", text="", icon="X").index = i
 
 
 def _sibling(path, extensions):
@@ -164,7 +343,7 @@ class STITCHER_OT_import_md(bpy.types.Operator, ImportHelper):
     bl_description = (
         "Import an MD garment: pick the OBJ/FBX export or the .zprj "
         "project file — the matching partner in the same folder is found "
-        "automatically, so Magic Sew can use the exact MD sewing data"
+        "automatically, and its exact seams are read"
     )
     bl_options = {"REGISTER", "UNDO"}
 
@@ -206,120 +385,152 @@ class STITCHER_OT_import_md(bpy.types.Operator, ImportHelper):
         default=True,
     )
 
+    # Set while running from the file browser or a drop; a redo or a script
+    # call wants the result straight away.
+    _interactive = False
+
     def invoke(self, context, event):
-        # Drag-and-drop (FileHandler) arrives with filepath already set —
-        # import straight away instead of opening the file browser.
+        self._interactive = True
+        # A dropped file arrives with its path: no need to ask.
         if self.filepath and os.path.isfile(self.filepath):
             return self.execute(context)
         return super().invoke(context, event)
 
     def execute(self, context):
-        from .. import md_link
-
+        interactive, self._interactive = self._interactive, False
         path = self.filepath
         low = path.lower()
-        if context.mode != "OBJECT":
-            bpy.ops.object.mode_set(mode="OBJECT")
-
-        native = None
-        if low.endswith(PROJECT_EXTS):
-            project = path
-            try:
-                native, info = build_garment_from_project(
-                    context,
-                    project,
-                    self.unit_scale,
-                    self.include_unarranged,
-                    self.fix_normals,
-                )
-                if info["skipped"]:
-                    self.report(
-                        {"INFO"},
-                        "Skipped patterns not arranged in 3D: "
-                        + ", ".join(info["skipped"]),
-                    )
-                if info["flipped"]:
-                    self.report(
-                        {"INFO"},
-                        "Flipped inward-facing patterns: "
-                        + ", ".join(info["flipped"]),
-                    )
-            except Exception as e:
-                self.report({"WARNING"}, f"Direct .zprj read failed ({e})")
-                native = None
-            mesh = None
-            if native is None:
-                mesh = _sibling(path, MESH_EXTS)
-                if mesh is None:
-                    self.report(
-                        {"ERROR"},
-                        "No garment mesh could be read from this project, "
-                        "and no OBJ/FBX export sits next to it.",
-                    )
-                    return {"CANCELLED"}
-        elif low.endswith(MESH_EXTS):
-            mesh = path
-            project = _sibling(path, PROJECT_EXTS)
-        else:
+        if not os.path.isfile(path):
+            self.report({"ERROR"}, "Pick a .zprj, .zpac, .obj, or .fbx file")
+            return {"CANCELLED"}
+        if low.endswith(MESH_EXTS):
+            return self.import_export(context, path, _sibling(path, PROJECT_EXTS))
+        if not low.endswith(PROJECT_EXTS):
             self.report({"ERROR"}, "Pick a .zprj, .zpac, .obj, or .fbx file")
             return {"CANCELLED"}
 
-        # --- import the mesh ---
-        before = set(context.scene.objects)
-        if native is not None:
-            before.discard(native)
-            mesh = project
-        else:
-            try:
-                if mesh.lower().endswith(".obj"):
-                    bpy.ops.wm.obj_import(filepath=mesh)
-                else:
-                    bpy.ops.import_scene.fbx(filepath=mesh)
-            except Exception as e:
-                self.report({"ERROR"}, f"Import failed: {e}")
-                return {"CANCELLED"}
+        options = {
+            "unit_scale": self.unit_scale,
+            "include_unarranged": self.include_unarranged,
+            "fix_normals": self.fix_normals,
+        }
+        if interactive and not bpy.app.background and context.window is not None:
+            self.job = ImportJob(path, **options)
+            self.timer = context.window_manager.event_timer_add(0.1, window=context.window)
+            context.window_manager.modal_handler_add(self)
+            drawing.refresh_status()
+            return {"RUNNING_MODAL"}
 
-        new_objs = [o for o in context.scene.objects if o not in before]
+        try:
+            data, error = prepare_garment(path, **options), None
+        except Exception:
+            data, error = None, traceback.format_exc()
+        return self.finish(context, path, data, error)
+
+    def modal(self, context, event):
+        if event.type != "TIMER":
+            return {"PASS_THROUGH"}
+        job = self.job
+        drawing.refresh_status()
+        if job.cancelled:
+            self.stop(context)
+            self.report({"INFO"}, f"Cancelled importing {os.path.basename(job.project)}")
+            return {"CANCELLED"}
+        if not job.finished:
+            return {"PASS_THROUGH"}
+        if job.label != "Building garment":
+            job.label, job.share = "Building garment", 0.9
+            return {"PASS_THROUGH"}  # let the bar show it first
+        self.stop(context)
+        return self.finish(context, job.project, job.data, job.error)
+
+    def stop(self, context):
+        self.job.close()
+        context.window_manager.event_timer_remove(self.timer)
+        drawing.refresh_status()
+
+    def cancel(self, context):
+        self.stop(context)
+
+    def finish(self, context, project, data, error):
+        """Main thread: add the prepared garment to the scene."""
+        name = os.path.basename(project)
+        if data is None:
+            if error:
+                print(error)
+            mesh = _sibling(project, MESH_EXTS)
+            same_name = mesh and os.path.splitext(mesh)[0].lower() == os.path.splitext(project)[0].lower()
+            if same_name:
+                return self.import_export(context, mesh, project)
+            write_log(project, error or "No garment mesh was found in the file.")
+            reason = error.strip().splitlines()[-1] if error else "no garment mesh found in it"
+            self.report(
+                {"ERROR"},
+                f"Could not import {name}: {reason}. Details are in the Text Editor, "
+                f"under \"{LOG_NAME}\"",
+            )
+            return {"CANCELLED"}
+
+        obj = create_garment(context, data)
+        if data["seam_count"]:
+            obj.stitcher_md_project = project
+        self.make_current(context, [obj])
+        extras = []
+        if data["skipped"]:
+            extras.append("skipped patterns not arranged in 3D: " + ", ".join(data["skipped"]))
+        if data["flipped"]:
+            extras.append("turned outwards: " + ", ".join(data["flipped"]))
+        if data["runs"]:
+            from . import magic_run
+
+            magic_run.run(context, obj, "PREVIEW", found=(data["runs"], "MD", data["seam_note"]))
+        level = {"INFO"} if data["runs"] else {"WARNING"}
+        note = data["seam_note"] or "there is no sewing in it. Auto Sew may find some"
+        self.report(level, ". ".join([f"Imported {name}: {note}", *extras]))
+        return {"FINISHED"}
+
+    def make_current(self, context, objects):
+        """Select the new garment, unless the user is busy editing something."""
+        if context.mode != "OBJECT":
+            return
         for o in list(context.selected_objects):
             o.select_set(False)
-        for o in new_objs:
+        for o in objects:
             o.select_set(True)
-        meshes = [o for o in new_objs if o.type == "MESH"]
-        if meshes:
-            context.view_layer.objects.active = meshes[0]
+        context.view_layer.objects.active = objects[0]
 
-        # --- link the sewing truth ---
-        seam_count = 0
-        if project:
-            try:
-                seam_count = len(md_link.parse_seam_pairs(project))
-            except Exception:
-                seam_count = 0
+    def import_export(self, context, mesh, project):
+        """Import an OBJ or FBX exported from MD, with its project if found."""
+        from .. import md_link
+        from . import magic_run
 
-        if project and seam_count > 0:
-            for o in meshes:
-                o.stitcher_md_project = project
-            self.report(
-                {"INFO"},
-                f"Imported {os.path.basename(mesh)} — MD sewing linked: "
-                f"{os.path.basename(project)} ({seam_count} seams). "
-                "Magic Sew will use exact MD data.",
-            )
-            # Show the MD seams immediately (async preview: colored seam
-            # overlays + sew pairs, no welding — Sew All commits them)
-            try:
-                if getattr(context, "window", None) is not None:
-                    bpy.ops.stitcher.magic_sew_run("INVOKE_DEFAULT", mode="PREVIEW")
-            except Exception:
-                pass
-        else:
-            self.report(
-                {"WARNING"},
-                f"Imported {os.path.basename(mesh)} — no MD project found "
-                "next to it. Magic Sew will fall back to geometric "
-                "inference (less accurate).",
-            )
-
+        if context.mode != "OBJECT":
+            bpy.ops.object.mode_set(mode="OBJECT")
+        before = set(context.scene.objects)
+        try:
+            if mesh.lower().endswith(".obj"):
+                bpy.ops.wm.obj_import(filepath=mesh)
+            else:
+                bpy.ops.import_scene.fbx(filepath=mesh)
+        except Exception as error:
+            self.report({"ERROR"}, f"Import failed: {error}")
+            return {"CANCELLED"}
+        meshes = [o for o in context.scene.objects if o not in before and o.type == "MESH"]
+        if not meshes:
+            self.report({"WARNING"}, f"{os.path.basename(mesh)} has no mesh in it")
+            return {"FINISHED"}
+        self.make_current(context, meshes)
+        try:
+            seams = len(md_link.parse_seam_pairs(project)) if project else 0
+        except Exception:
+            seams = 0
+        if not seams:
+            self.report({"WARNING"}, f"Imported {os.path.basename(mesh)}, with no MD project next to it. Try Auto Sew")
+            return {"FINISHED"}
+        for o in meshes:
+            o.stitcher_md_project = project
+        _stats, _count, _source, note = magic_run.run(context, meshes[0], "PREVIEW")
+        self.report({"INFO"}, f"Imported {os.path.basename(mesh)} with {os.path.basename(project)}. {note}")
         return {"FINISHED"}
 
 
@@ -360,7 +571,7 @@ def _menu_func(self, context):
     )
 
 
-classes = (STITCHER_OT_import_md,)
+classes = (STITCHER_OT_import_md, STITCHER_OT_cancel_import)
 
 
 def register():
@@ -372,9 +583,16 @@ def register():
         except Exception:
             pass
     bpy.types.TOPBAR_MT_file_import.append(_menu_func)
+    bpy.types.STATUSBAR_HT_header.append(draw_jobs)
 
 
 def unregister():
+    for job in list(ImportJob.running):
+        job.close()
+    try:
+        bpy.types.STATUSBAR_HT_header.remove(draw_jobs)
+    except Exception:
+        pass
     if STITCHER_FH_md_project is not None:
         try:
             bpy.utils.unregister_class(STITCHER_FH_md_project)

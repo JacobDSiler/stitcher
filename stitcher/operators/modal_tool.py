@@ -89,7 +89,8 @@ class ViewportTool:
         return {"RUNNING_MODAL"}
 
     def _show_hint(self, context):
-        context.workspace.status_text_set(
+        drawing.set_status(
+            context,
             f"{self.bl_label}:  {self.hint(context)}   |   B / N / M: Edit / Segment / Free Sewing   |   Esc: Exit"
         )
         if context.area:
@@ -97,7 +98,7 @@ class ViewportTool:
 
     def _stop(self, context):
         sew_indicators.clear_live()
-        context.workspace.status_text_set(None)
+        drawing.set_status(context, None)
         drawing.redraw()
         return {"FINISHED"} if self.changed else {"CANCELLED"}
 
