@@ -50,6 +50,15 @@ def _image(texture, files):
     return image
 
 
+def set_see_through(material):
+    """Let the material's alpha show, in every supported Blender version."""
+    if hasattr(material, "surface_render_method"):  # 4.2 and newer
+        material.surface_render_method = "DITHERED"
+    else:
+        material.blend_method = "HASHED"
+        material.shadow_method = "HASHED"
+
+
 def make_material(fabric, files):
     """Returns (material, names of textures that could not be read)."""
     material = bpy.data.materials.new(fabric.name)
@@ -131,11 +140,7 @@ def make_material(fabric, files):
             links.new(color, shader.inputs[texture.kind.title()])
 
     if see_through:
-        if hasattr(material, "surface_render_method"):  # 4.2 and newer
-            material.surface_render_method = "DITHERED"
-        else:
-            material.blend_method = "HASHED"
-            material.shadow_method = "HASHED"
+        set_see_through(material)
     # Text, because an ID property map loses its order and types when linked
     material["md_physics"] = json.dumps(fabric.physics)
     return material, missing

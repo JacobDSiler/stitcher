@@ -59,12 +59,28 @@ class Fabric:
 
 
 @dataclass
+class Button:
+    piece: int           # the pattern it is sewn to
+    position: np.ndarray  # on the cloth, mm, Y up
+    normal: np.ndarray
+    diameter: float
+    height: float
+    style: int
+    file: str            # the .btn file with MD's own mesh
+    color: tuple
+    metallic: float
+    roughness: float
+    shape: str          # name of MD's own mesh, such as 2_Shank_Button_04
+
+
+@dataclass
 class Project:
     pieces: list
     seams: list      # (piece a, vertices a, piece b, vertices b), matched one to one
     fabrics: list
     files: dict      # texture name in lower case -> bytes
     unread: list     # names of pieces with no usable mesh
+    buttons: list = field(default_factory=list)
 
 
 def open_garment(path):
@@ -80,7 +96,7 @@ def open_garment(path):
         names = archive.namelist()
         inner = [n for n in names if n.lower().endswith(".pac")]
         if inner:
-            images = (".jpg", ".jpeg", ".jfif", ".png", ".dds", ".tif", ".tiff", ".bmp", ".tga", ".webp")
+            images = (".jpg", ".jpeg", ".jfif", ".png", ".dds", ".tif", ".tiff", ".bmp", ".tga", ".webp", ".btn")
             files = {
                 os.path.basename(n).lower(): archive.read(n)
                 for n in names if n.lower().endswith(images)
@@ -105,6 +121,8 @@ def read(path, progress=None):
         tick(0.1 + 0.5 * i / len(patterns))
         element = pattern.get("mapElement")  # buttons sit in this list too, without one
         name = (element.text("qsName") if element else "") or f"Pattern {i + 1}"
+        if pattern.get("enPatternType") == 2:
+            continue  # a button, read below
         piece = _piece(i, name, pattern)
         if piece is None:
             unread.append(name)
@@ -126,8 +144,88 @@ def read(path, progress=None):
                 seams.append(tuple(sides))
 
     fabrics = [_fabric(f) for f in root["listFabric"]]
+    buttons = _buttons(root, patterns, {p.index: p for p in pieces}, files)
     tick(1.0)
-    return Project(pieces, seams, fabrics, files, unread)
+    return Project(pieces, seams, fabrics, files, unread, buttons)
+
+
+def _first_material(node, depth=8):
+    """The first face material anywhere inside a button style."""
+    if isinstance(node, pac.List):
+        for item in node:
+            found = _first_material(item, depth - 1) if depth else None
+            if found:
+                return found
+    elif isinstance(node, pac.Map):
+        if "mapBaseColor" in node:
+            return node
+        for key in node.keys():
+            value = node[key]
+            if depth and isinstance(value, (pac.Map, pac.List)):
+                found = _first_material(value, depth - 1)
+                if found:
+                    return found
+    return None
+
+
+def _button_shape(data):
+    try:
+        names = zipfile.ZipFile(io.BytesIO(data[data.find(b"PK\x03\x04"):])).namelist()
+    except (zipfile.BadZipFile, ValueError):
+        return ""
+    return next((os.path.splitext(n)[0] for n in names if n.lower().endswith(".obj")), "")
+
+
+def _buttons(root, patterns, pieces, files):
+    """Every button with a place on an imported pattern.
+
+    MD keeps the draped button as a small disc of points: its thinnest
+    direction is the way the button faces.
+    """
+    styles = []
+    for i, head in enumerate(root.get("listButtonHeadStyle") or ()):
+        looks = root.get("listButtonHeadStyleMap")
+        material = _first_material(looks[i]) if looks and i < len(looks) else None
+        styles.append((
+            head.text("qsName"),
+            tuple(material["mapBaseColor"]["v4Color"]) if material else (0.86, 0.82, 0.72, 1.0),
+            float(material.get("fMetalness", 0.0)) if material else 0.0,
+            1.0 - min(max(float(material.get("fGlossiness", 0.5)), 0.0), 1.0) if material else 0.5,
+            _button_shape(files.get(head.text("qsName").lower(), b"")),
+        ))
+    buttons = []
+    for pattern in patterns:
+        if pattern.get("enPatternType") != 2 or "baPosition3D" not in pattern:
+            continue
+        points = np.frombuffer(pattern["baPosition3D"], "<f4").reshape(-1, 3).astype(np.float64)
+        areas = pattern.get("listButtonSewingArea")
+        if len(points) < 6 or not areas or not np.isfinite(points).all():
+            continue
+        place = areas[0]["mapCenter"]
+        piece = pieces.get(place["uiPatternSelfIndex"])
+        if piece is None or not 0 <= place["iTriIndex"] < len(piece.tris):
+            continue
+        corners = piece.verts[piece.tris[place["iTriIndex"]]].astype(np.float64)
+        cloth = np.array(place["v3ABC"]) @ corners
+        centre = (points.min(0) + points.max(0)) / 2 if len(points) < 12 else points.mean(0)
+        _spread, axes = np.linalg.eigh(np.cov((points - centre).T))
+        size = np.ptp((points - centre) @ axes, axis=0)
+        normal = axes[:, 0]
+        away = float(normal @ (centre - cloth))
+        if abs(away) < 0.05 * size[0]:  # lying in the cloth: use the side of the piece
+            side = np.cross(corners[1] - corners[0], corners[2] - corners[0])
+            away = float(normal @ side) * (-1 if areas[0].get("enAttachedSide", 0) else 1)
+        if away < 0:
+            normal = -normal
+        # The disc sits where MD draped it; put the base on the cloth below it
+        position = centre - normal * float(normal @ (centre - cloth))
+        style = pattern.get("uiButtonHeadStyleIndex", 0)
+        file, color, metallic, roughness, shape = (
+            styles[style] if 0 <= style < len(styles) else ("", (0.86, 0.82, 0.72, 1.0), 0.0, 0.5, "")
+        )
+        buttons.append(Button(piece.index, position, normal, float(size[1:].max()), float(size[0]),
+                              style, file, color, metallic, roughness, shape))
+    return buttons
 
 
 def _piece(index, name, pattern):

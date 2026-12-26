@@ -21,18 +21,18 @@ import threading
 import traceback
 
 import bpy
+import numpy as np
 from bpy.props import BoolProperty, FloatProperty, IntProperty, StringProperty
 from bpy_extras.io_utils import ImportHelper
 
-from .. import drawing, fabrics
+from .. import drawing, fabrics, jobs
 from ..reg import safe_register_classes, safe_unregister_classes
 
 MESH_EXTS = (".obj", ".fbx")
 PROJECT_EXTS = (".zprj", ".zpac")
 
 
-class Cancelled(Exception):
-    pass
+Cancelled = jobs.Cancelled
 
 
 def prepare_garment(project, unit_scale, include_unarranged=False,
@@ -86,7 +86,7 @@ def prepare_garment(project, unit_scale, include_unarranged=False,
         patterns = [p for p, f in zip(patterns, flat) if not f]
 
     report = step("Arranging patterns", 0.5, 0.65)
-    if fix_normals:
+    if fix_normals and not (source and source.seams):
         allv = np.concatenate([p["verts"] for p in patterns]).astype(np.float64)
         cx, cz = float(allv[:, 0].mean()), float(allv[:, 2].mean())
         radius_floor = 0.05 * float(
@@ -147,6 +147,10 @@ def prepare_garment(project, unit_scale, include_unarranged=False,
         "runs": [],
         "seam_note": "",
         "indices": [p["index"] for p in patterns] if source else [],
+        "layout": np.concatenate([p["layout"] for p in patterns]).astype(np.float64) * unit_scale,
+        "unit": unit_scale,
+        "layout_scale": lext * unit_scale,
+        "buttons": [],
         "fabrics": source.fabrics if source else [],
         "files": source.files if source else {},
         "fabric_uvs": np.concatenate(fabric_uvs),
@@ -160,11 +164,16 @@ def prepare_garment(project, unit_scale, include_unarranged=False,
         step("Placing seams", 0.65, 0.85)
         data["seam_count"] = len(source.seams)
         data["runs"] = place_seams(source.seams, data["indices"], origins)
+        data["buttons"] = source.buttons
+        if fix_normals:
+            step("Turning patterns the same way", 0.86, 0.9)
+            face_same_way(data)
         if source.seams:
             count = len(data["runs"])
             data["seam_note"] = (
                 f"{count} seams read from MD" if count else "none of its seams fit these patterns"
             )
+        add_groups(data)
         return data
     try:
         pairs = md_link.parse_seam_pairs(project, progress=step("Reading sewing", 0.65, 0.7))
@@ -183,7 +192,94 @@ def prepare_garment(project, unit_scale, include_unarranged=False,
     except Exception as error:
         traceback.print_exc()
         data["seam_note"] = f"The sewing could not be read ({error})"
+    add_groups(data)
     return data
+
+
+def face_same_way(data):
+    """Turn patterns so faces agree across every seam, and garments face out.
+
+    Two pieces of one surface run along their shared seam in opposite
+    directions. If they run the same way, one of them is inside out, which
+    would show as dark seams and break baked normals."""
+    tris, piece = data["tris"], data["face_pattern"]
+    count = len(data["origins"])
+    n = len(data["verts"])
+    from . import retopo_prep
+
+    weld = retopo_prep.weld_ids(n, [(np.array(a), np.array(b)) for a, b in data["runs"]]).astype(np.int64)
+    a = tris[:, [0, 1, 2]].reshape(-1)
+    b = tris[:, [1, 2, 0]].reshape(-1)
+    owner = np.repeat(piece, 3)
+    border = ~np.isin(b * n + a, a * n + b)
+    a, b, owner = weld[a[border]], weld[b[border]], owner[border]
+    forward = a < b
+    key = np.minimum(a, b) * n + np.maximum(a, b)
+    order = np.argsort(key, kind="stable")
+    key, owner, forward = key[order], owner[order], forward[order]
+    votes = {}
+    start = np.concatenate([[0], np.nonzero(np.diff(key))[0] + 1, [len(key)]])
+    for i, j in zip(start[:-1].tolist(), start[1:].tolist()):
+        if j - i != 2 or owner[i] == owner[i + 1]:
+            continue  # open edge, a dart, or three layers in one seam
+        pair = (min(owner[i], owner[i + 1]), max(owner[i], owner[i + 1]))
+        votes[pair] = votes.get(pair, 0) + (-1 if forward[i] == forward[i + 1] else 1)
+
+    parent, turned = list(range(count)), [False] * count
+
+    def find(p):
+        flip = False
+        while parent[p] != p:
+            flip ^= turned[p]
+            p = parent[p]
+        return p, flip
+
+    for (p, q), vote in sorted(votes.items(), key=lambda v: -abs(v[1])):
+        (rp, fp), (rq, fq) = find(p), find(q)
+        if vote and rp != rq:
+            parent[rq] = rp
+            turned[rq] = fp ^ fq ^ (vote < 0)
+
+    # Then each sewn-together surface as a whole should face away from the body
+    P = data["verts"]
+    A, B, C = P[tris[:, 0]], P[tris[:, 1]], P[tris[:, 2]]
+    normal = np.cross(B - A, C - A)
+    centre = (A + B + C) / 3
+    axis = (P.min(0) + P.max(0)) / 2
+    out = (centre - axis) * (1, 1, 0)
+    out /= np.maximum(np.linalg.norm(out, axis=1, keepdims=True), 1e-9)
+    score = np.bincount(piece, (normal * out).sum(1), count)
+    size = np.bincount(piece, np.linalg.norm(normal, axis=1), count)
+    roots = [find(p) for p in range(count)]
+    total, area = np.zeros(count), np.zeros(count)
+    for p, (root, flip) in enumerate(roots):
+        total[root] += -score[p] if flip else score[p]
+        area[root] += size[p]
+    flips = np.array([flip ^ bool(total[root] < -0.02 * area[root]) for root, flip in roots])
+    turn = flips[piece]
+    tris[turn] = tris[turn][:, [0, 2, 1]]
+    data["flipped"] = [name for name, f in zip(data["pattern_names"], flips) if f]
+
+
+def add_groups(data):
+    """Which points are sewn together, and which patterns form one garment.
+
+    Retopo works from these, so it never depends on the sewing being joined.
+    """
+    from . import retopo_prep
+
+    count = len(data["origins"])
+    sizes = np.diff(data["origins"] + [len(data["verts"])])
+    piece = np.repeat(np.arange(count), sizes)
+    pairs = [(np.array(a), np.array(b)) for a, b in data["runs"]]
+    weld = retopo_prep.weld_ids(len(data["verts"]), pairs)
+    links = retopo_prep.pattern_links(piece, weld, count)
+    garment = retopo_prep.connected_garments(links, count)
+    if pairs:
+        garment = retopo_prep.merge_fragments(garment, links, piece, data["verts"])
+    else:
+        garment = [0] * count
+    data["weld"], data["garment"] = weld, np.array(garment, dtype=np.int32)
 
 
 def create_garment(context, data):
@@ -212,17 +308,66 @@ def create_garment(context, data):
     mesh.uv_layers.active_index = 0
     attr = mesh.attributes.new("md_pattern", "INT", "FACE")
     attr.data.foreach_set("value", data["face_pattern"])
+    attr = mesh.attributes.new("md_garment", "INT", "FACE")
+    attr.data.foreach_set("value", data["garment"][data["face_pattern"]])
+    attr = mesh.attributes.new("md_weld", "INT", "POINT")
+    attr.data.foreach_set("value", data["weld"].astype(np.int32))
+    attr = mesh.attributes.new("md_layout", "FLOAT_VECTOR", "POINT")
+    flat = np.column_stack([data["layout"], np.zeros(len(verts))])
+    attr.data.foreach_set("vector", flat.astype(np.float32).reshape(-1))
     obj = bpy.data.objects.new(data["name"], mesh)
     context.scene.collection.objects.link(obj)
     obj["md_pattern_names"] = data["pattern_names"]
     obj["md_pattern_origins"] = data["origins"]
     obj["md_pattern_indices"] = data["indices"]
+    # The first UV map times this is the pattern at its real size
+    obj["md_layout_scale"] = data["layout_scale"]
     data["missing_textures"] = fabrics.add_materials(obj, data)
+    clear = {i for i, f in enumerate(data["fabrics"]) if f.color[3] < 0.01}
+    hidden = np.unique(data["face_pattern"][np.isin(data["face_fabric"], list(clear))]).tolist() if clear else []
+    if hidden and len(hidden) < len(data["pattern_names"]):
+        obj["md_hidden_patterns"] = hidden  # helper cloth nobody should see
     if data["skipped"]:
         obj["md_skipped_patterns"] = data["skipped"]
     if data["flipped"]:
         obj["md_flipped_patterns"] = data["flipped"]
     return obj
+
+
+def make_current(context, objects):
+    """Select the new garment, unless the user is busy editing something."""
+    if context.mode != "OBJECT":
+        return
+    for o in list(context.selected_objects):
+        o.select_set(False)
+    for o in objects:
+        o.select_set(True)
+    context.view_layer.objects.active = objects[0]
+
+
+def add_garment(context, project, data):
+    """Put a prepared garment in the scene, with its sewing and buttons.
+
+    Returns (object, notes for the user)."""
+    from . import findings, magic_run
+
+    obj = create_garment(context, data)
+    if data["seam_count"]:
+        obj.stitcher_md_project = project
+    make_current(context, [obj])
+    notes = []
+    if data["buttons"]:
+        findings.place_md_buttons(context, obj, data["buttons"], data["unit"])
+        notes.append(f"{len(data['buttons'])} buttons placed")
+    if data["missing_textures"]:
+        notes.append("textures that could not be read: " + ", ".join(data["missing_textures"]))
+    if data["skipped"]:
+        notes.append("skipped patterns not arranged in 3D: " + ", ".join(data["skipped"]))
+    if data["flipped"]:
+        notes.append(f"{len(data['flipped'])} patterns turned the right way out")
+    if data["runs"]:
+        magic_run.run(context, obj, "PREVIEW", found=(data["runs"], "MD", data["seam_note"]))
+    return obj, notes
 
 
 LOG_NAME = "Stitcher Import Log"
@@ -281,7 +426,7 @@ def write_log(project, problem):
 class ImportJob:
     """Reads one project in a thread. Blender stays usable meanwhile."""
 
-    running = []
+    running = jobs.running  # shared with every other Stitcher job
 
     def __init__(self, project, **options):
         self.project = project
@@ -318,23 +463,23 @@ class ImportJob:
 
 
 class STITCHER_OT_cancel_import(bpy.types.Operator):
-    """Stop this import"""
+    """Stop this job"""
 
     bl_idname = "stitcher.cancel_import"
-    bl_label = "Cancel Import"
+    bl_label = "Cancel"
     bl_options = {"INTERNAL"}
 
     index: IntProperty()
 
     def execute(self, context):
-        if 0 <= self.index < len(ImportJob.running):
-            ImportJob.running[self.index].cancelled = True
+        if 0 <= self.index < len(jobs.running):
+            jobs.running[self.index].cancelled = True
         return {"FINISHED"}
 
 
 def draw_jobs(self, _context):
     """Used by the status bar and by the Stitcher panel."""
-    for i, job in enumerate(ImportJob.running):
+    for i, job in enumerate(jobs.running):
         row = self.layout.row(align=True)
         bar = row.row(align=True)
         bar.ui_units_x = 16
@@ -514,37 +659,13 @@ class STITCHER_OT_import_md(bpy.types.Operator, ImportHelper):
             )
             return {"CANCELLED"}
 
-        obj = create_garment(context, data)
-        if data["seam_count"]:
-            obj.stitcher_md_project = project
-        self.make_current(context, [obj])
+        obj, extras = add_garment(context, project, data)
         if self.show_fabrics and obj.data.materials:
             fabrics.show(context)
-        extras = []
-        if data["missing_textures"]:
-            extras.append("textures that could not be read: " + ", ".join(data["missing_textures"]))
-        if data["skipped"]:
-            extras.append("skipped patterns not arranged in 3D: " + ", ".join(data["skipped"]))
-        if data["flipped"]:
-            extras.append("turned outwards: " + ", ".join(data["flipped"]))
-        if data["runs"]:
-            from . import magic_run
-
-            magic_run.run(context, obj, "PREVIEW", found=(data["runs"], "MD", data["seam_note"]))
         level = {"INFO"} if data["runs"] else {"WARNING"}
         note = data["seam_note"] or "there is no sewing in it. Auto Sew may find some"
         self.report(level, ". ".join([f"Imported {name}: {note}", *extras]))
         return {"FINISHED"}
-
-    def make_current(self, context, objects):
-        """Select the new garment, unless the user is busy editing something."""
-        if context.mode != "OBJECT":
-            return
-        for o in list(context.selected_objects):
-            o.select_set(False)
-        for o in objects:
-            o.select_set(True)
-        context.view_layer.objects.active = objects[0]
 
     def import_export(self, context, mesh, project):
         """Import an OBJ or FBX exported from MD, with its project if found."""
@@ -566,7 +687,7 @@ class STITCHER_OT_import_md(bpy.types.Operator, ImportHelper):
         if not meshes:
             self.report({"WARNING"}, f"{os.path.basename(mesh)} has no mesh in it")
             return {"FINISHED"}
-        self.make_current(context, meshes)
+        make_current(context, meshes)
         try:
             seams = len(md_link.parse_seam_pairs(project)) if project else 0
         except Exception:
