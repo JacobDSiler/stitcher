@@ -1,0 +1,5 @@
+MERGED RECOVERY (cloud copy of latest files + Handover zip). Still missing (must be rewritten or restored):
+reg.py, properties.py, detection.py, identity.py, matching.py, stitching.py, pairing_ops.py, drawing/ (+sew_indicators), data/sew_pairs.py,
+operators/__init__.py, sew_free.py, sew_group.py, edit_sewing.py, free_sewing.py, magic_run.py
+Interface specs for all of them: HANDOVER.md section 4.
+operators/retopo_uv_islands.py = old UV-island retopo from the handover zip (stitcher.retopo_from_seams); not imported by the current __init__.

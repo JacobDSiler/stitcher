@@ -1,0 +1,17 @@
+schema_version = "1.0.0"
+
+id = "stitcher"
+version = "2.5.0"
+name = "Stitcher"
+tagline = "Marvelous Designer-style sewing and boundary detection for Blender"
+maintainer = "Jacob Siler (Siler Technology Ltd)"
+type = "add-on"
+
+blender_version_min = "4.2.0"
+
+license = ["SPDX:GPL-2.0-or-later"]
+
+tags = ["Mesh", "Import-Export"]
+
+[permissions]
+files = "Stitcher reads .zprj and .zpac project files from disk"
