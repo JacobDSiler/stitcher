@@ -245,11 +245,13 @@ def game_ready_steps(objs, S, low=0.0, high=1.0):
             problems.append(f"layers not separated ({error})")
 
     yield jobs.Note("Laying out UVs", at(0.05))
-    rep = uv_pack.pack_objects_with_relax(
-        objs, "PER_GARMENT" if S.udim else "SINGLE", res,
-        rotation="FLIP" if S.grain else "R90", relax=S.relax_uv)
-    for o in objs:
-        o["stitcher_pack_cfg"] = json.dumps(rep["cfg"])
+    # Every garment has its own textures, so each may fill its own square
+    for group in [objs] if S.udim else [[o] for o in objs]:
+        rep = uv_pack.pack_objects_with_relax(
+            group, "PER_GARMENT" if S.udim else "SINGLE", res,
+            rotation="FLIP" if S.grain else "R90", relax=S.relax_uv)
+        for o in group:
+            o["stitcher_pack_cfg"] = json.dumps(rep["cfg"])
 
     materials = 0
     outdir = bake_maps.resolve_output_dir(context.scene.stitcher_bake_dir)

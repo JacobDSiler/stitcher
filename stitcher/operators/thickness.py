@@ -161,8 +161,10 @@ def build_thick(V, faces, fuv, fpat, t_vert, direction="CENTERED", edge="FLAT",
         out_part.append(0)
         out_isl.append(int(fpat[i]))
     for i, f in enumerate(faces):
-        out_faces.append([v + nv for v in reversed(f)])
-        uvs = list(reversed(fuv[i]))
+        # Turned over, but starting at the same corner: both layers then split
+        # a bent quad along the same diagonal and cannot poke through
+        out_faces.append([v + nv for v in (f[0], *reversed(f[1:]))])
+        uvs = [fuv[i][0], *reversed(fuv[i][1:])]
         out_uv.append(uvs)
         out_pat.append(fpat[i])
         out_part.append(1)
@@ -316,7 +318,10 @@ def _orient_consistent(faces, fuv):
             f = faces[i] if not flip[i] else faces[i][::-1]
             for k in range(len(f)):
                 a, b = f[k], f[(k + 1) % len(f)]
-                for j in edge_faces[(a, b) if a < b else (b, a)]:
+                sharing = edge_faces[(a, b) if a < b else (b, a)]
+                if len(sharing) > 2:
+                    continue  # three layers in one seam: no right answer
+                for j in sharing:
                     if j == i:
                         continue
                     g = faces[j]

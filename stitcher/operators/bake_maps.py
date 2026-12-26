@@ -73,6 +73,7 @@ def _split_pattern_objects(src, patterns):
         remap = {int(v): k for k, v in enumerate(used)}
         m = bpy.data.meshes.new(f"_bake_hi_{p}")
         m.from_pydata(co[used].tolist(), [], [[remap[v] for v in f] for f in faces])
+        m.polygons.foreach_set("use_smooth", np.ones(len(sel), bool))
         m.update()
         if UV_NAME in me.uv_layers and len(me.materials):
             fu = np.empty(len(me.loops) * 2, np.float64)
@@ -525,6 +526,128 @@ def resolve_output_dir(raw):
     return os.path.abspath(bpy.path.abspath(raw))
 
 
+def _spread_low(low, fp, shift):
+    """A copy of the retopo with its patterns moved apart, looking the same.
+
+    With nothing near each pattern but its own detail, one pass can bake them
+    all. Corner normals are copied, so seams shade exactly as on the garment.
+    ``shift`` is {pattern: offset}."""
+    import numpy as np
+    me = low.data
+    nl = len(me.loops)
+    if hasattr(me, "calc_normals_split"):  # before 4.1
+        me.calc_normals_split()
+        normals = np.empty(nl * 3, np.float32)
+        me.loops.foreach_get("normal", normals)
+    else:
+        normals = np.empty(nl * 3, np.float32)
+        me.corner_normals.foreach_get("vector", normals)
+    lt = np.empty(len(me.polygons), np.int32)
+    me.polygons.foreach_get("loop_total", lt)
+    lv = np.empty(nl, np.int64)
+    me.loops.foreach_get("vertex_index", lv)
+    lp = np.repeat(fp, lt).astype(np.int64)
+    _, first, corner = np.unique(lv * (int(fp.max()) + 1) + lp, return_index=True, return_inverse=True)
+    co = np.empty(len(me.vertices) * 3)
+    me.vertices.foreach_get("co", co)
+    co = co.reshape(-1, 3)[lv[first]] + np.array([shift[int(p)] for p in lp[first]])
+    ends = np.cumsum(lt)
+    corner = corner.reshape(-1).tolist()
+    mesh = bpy.data.meshes.new("_bake_low")
+    mesh.from_pydata(co.tolist(), [], [corner[e - t:e] for e, t in zip(ends.tolist(), lt.tolist())])
+    mesh.polygons.foreach_set("use_smooth", np.ones(len(lt), bool))
+    if hasattr(mesh, "use_auto_smooth"):
+        mesh.use_auto_smooth = True
+        mesh.auto_smooth_angle = math.pi
+    mesh.normals_split_custom_set(normals.reshape(-1, 3).tolist())
+    mesh.uv_layers.new(name="_stitcher_bake_uv")
+    ob = bpy.data.objects.new("_bake_low", mesh)
+    bpy.context.scene.collection.objects.link(ob)
+    ob.matrix_world = low.matrix_world
+    return ob
+
+
+def _softened(materials, per_metre):
+    """Copies of the fabrics with their textures shrunk to the bake's own detail.
+
+    A weave finer than one baked texel would otherwise turn into moire.
+    Returns (materials, images to delete afterwards)."""
+    copies, images = [], {}
+    for mat in materials:
+        copy = mat.copy() if mat is not None else None
+        copies.append(copy)
+        if copy is None or not copy.use_nodes:
+            continue
+        copy.name = "_bake_soft"
+        for node in copy.node_tree.nodes:
+            if node.type != "TEX_IMAGE" or node.image is None or not node.inputs["Vector"].is_linked:
+                continue
+            place = node.inputs["Vector"].links[0].from_node
+            if place.type != "MAPPING":
+                continue
+            size = [max(place.inputs["Scale"].default_value[k], 1e-6) for k in (0, 1)]
+            have = tuple(node.image.size)
+            want = tuple(max(1, min(have[k], round(size[k] * per_metre))) for k in (0, 1))
+            if not have[0] or (want[0] * 1.3 > have[0] and want[1] * 1.3 > have[1]):
+                continue
+            key = (node.image.name, want)
+            if key not in images:
+                small = images[key] = node.image.copy()
+                small.name = "_bake_small"
+                small.scale(*want)
+            node.image = images[key]
+    return copies, list(images.values())
+
+
+def _spread_high(src, shift):
+    """The detailed garment as one object, its patterns moved apart the same way.
+
+    One object matters: Blender tests every texel against every object."""
+    import numpy as np
+    me = src.data
+    F = np.empty(len(me.polygons) * 3, np.int64)
+    me.polygons.foreach_get("vertices", F)
+    F = F.reshape(-1, 3)
+    fp = _face_pattern(me).astype(np.int64)
+    sel = np.nonzero(np.isin(fp, list(shift)))[0]
+    F, owner = F[sel], np.repeat(fp[sel], 3)
+    n = len(me.vertices)
+    _, first, corner = np.unique(owner * n + F.reshape(-1), return_index=True, return_inverse=True)
+    co = np.empty(n * 3)
+    me.vertices.foreach_get("co", co)
+    table = np.zeros((int(fp.max()) + 1, 3))
+    for p, offset in shift.items():
+        table[p] = offset
+    co = co.reshape(-1, 3)[F.reshape(-1)[first]] + table[owner[first]]
+    mesh = bpy.data.meshes.new("_bake_high")
+    mesh.vertices.add(len(co))
+    mesh.vertices.foreach_set("co", co.astype(np.float32).reshape(-1))
+    mesh.loops.add(len(F) * 3)
+    mesh.loops.foreach_set("vertex_index", corner.reshape(-1).astype(np.int32))
+    mesh.polygons.add(len(F))
+    mesh.polygons.foreach_set("loop_start", np.arange(0, len(F) * 3, 3, dtype=np.int32))
+    try:
+        mesh.polygons.foreach_set("loop_total", np.full(len(F), 3, np.int32))
+    except (AttributeError, TypeError, RuntimeError):
+        pass  # worked out from loop_start in newer versions
+    mesh.update(calc_edges=True)
+    mesh.polygons.foreach_set("use_smooth", np.ones(len(F), bool))
+    if UV_NAME in me.uv_layers:
+        uv = np.empty(len(me.loops) * 2, np.float32)
+        me.uv_layers[UV_NAME].data.foreach_get("uv", uv)
+        loops = (sel[:, None] * 3 + np.arange(3)).reshape(-1)
+        mesh.uv_layers.new(name=UV_NAME).data.foreach_set("uv", uv.reshape(-1, 2)[loops].reshape(-1))
+    for mat in me.materials:
+        mesh.materials.append(mat)
+    index = np.empty(len(me.polygons), np.int32)
+    me.polygons.foreach_get("material_index", index)
+    mesh.polygons.foreach_set("material_index", index[sel])
+    ob = bpy.data.objects.new("_bake_high", mesh)
+    bpy.context.scene.collection.objects.link(ob)
+    ob.matrix_world = src.matrix_world
+    return ob
+
+
 def bake_object_steps(P, context, low, src, outdir, bk, sc, written, progress):
     """Generator: sets up one bake pass, yields its Cycles bake type, resumes after
     the pass finished. `progress(frac, text)` reports to the UI."""
@@ -583,13 +706,31 @@ def bake_object_steps(P, context, low, src, outdir, bk, sc, written, progress):
     for m in ("AO", "THICKNESS", "POSITION", "ID"):
         if m in want:
             order.append(m)
+    # Patterns lie on top of each other. Maps that only concern a pattern
+    # itself are baked with the patterns moved well apart, all in one pass.
+    together = {"POSITION"} | ({"AO", "THICKNESS"} if getattr(P, "layer_occlusion", False) else set())
+    room = 2.0 * max(low.dimensions) / max(min(abs(v) for v in low.matrix_world.to_scale()), 1e-6)
+    side = math.ceil(len(patterns) ** (1 / 3))
+    shift = {p: np.array([i % side, i // side % side, i // side // side]) * room
+             for i, p in enumerate(patterns)}
+    # baked texels per metre of cloth, and the usual length of a retopo edge
+    tri = uv0[np.cumsum(lt)[:, None] - lt[:, None] + np.arange(3)]
+    flat = np.abs(np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])).sum() * np.where(lt == 4, 2, 1).mean() / 2
+    size = np.empty(len(lt))
+    me.polygons.foreach_get("area", size)
+    per_metre = res * math.sqrt(flat / max(size.sum(), 1e-12))
+    edge = math.sqrt(size.sum() / len(lt))
+    source_mats, small_images = _softened(source_mats, per_metre)
+    apart = _spread_low(low, fp, shift)
+    detail = _spread_high(src, shift)
     # plan the passes so progress is meaningful
     radius = P.ray_distance + P.cage_extrusion + 0.005
     plan = {}
     for tile in tiles:
         plist = [p for p in patterns if ptile[p] == tile]
-        plan[tile] = _conflict_batches(src, low, fp, plist, radius) if plist else []
-    total = sum((1 if k == "ID" else len(plan[t])) for k in order for t in tiles) or 1
+        needs = plist and any(k in together for k in order)
+        plan[tile] = _conflict_batches(src, low, fp, plist, radius) if needs else []
+    total = sum(len(plan[t]) if k in together else 1 for k in order for t in tiles) or 1
     done = 0
     try:
         bk.use_selected_to_active = True
@@ -604,16 +745,16 @@ def bake_object_steps(P, context, low, src, outdir, bk, sc, written, progress):
             emit_mat = None
             glow = _glow_materials(source_mats, kind) if kind in ("BASECOLOR", "SURFACE") else []
             if glow:
-                for h in highs.values():
+                for h in (detail, *highs.values()):
                     for i, m in enumerate(glow):
                         h.data.materials[i] = m
-            if kind == "NORMAL" and source_mats:
-                for h in highs.values():
+            if kind not in ("BASECOLOR", "SURFACE") and source_mats:
+                for h in (detail, *highs.values()):
                     for i, m in enumerate(source_mats):
                         h.data.materials[i] = m
             if kind in ("THICKNESS", "POSITION"):
                 emit_mat = _emission_material(kind, (bmn, bmx), P.thickness_distance, P.ao_samples)
-                for h in highs.values():
+                for h in (detail, *highs.values()):
                     h.data.materials.clear()
                     h.data.materials.append(emit_mat)
             if kind == "ID":
@@ -632,6 +773,8 @@ def bake_object_steps(P, context, low, src, outdir, bk, sc, written, progress):
                 off = np.array([(tile - 1001) % 10, (tile - 1001) // 10], np.float64)
                 plist = [p for p in patterns if ptile[p] == tile]
                 if kind == "ID":
+                    low.hide_render = False
+                    apart.hide_render = detail.hide_render = True
                     buf = uv0 - off
                     buf[~np.isin(lpat, plist)] = -10.0
                     bake_uv.data.foreach_set("uv", buf.reshape(-1))
@@ -654,21 +797,30 @@ def bake_object_steps(P, context, low, src, outdir, bk, sc, written, progress):
                     low.data.materials.clear()
                     low.data.materials.append(mat)
                 else:
-                    for batch in plan[tile]:
+                    spread = kind not in together
+                    target = apart if spread else low
+                    target.data.materials.clear()
+                    target.data.materials.append(mat)
+                    low.hide_render = spread
+                    apart.hide_render = detail.hide_render = not spread
+                    # Folds between two retopo points can be deep. With the
+                    # patterns apart, a longer reach cannot hit another layer
+                    bk.cage_extrusion = max(P.cage_extrusion, 0.5 * edge) if spread else P.cage_extrusion
+                    bk.max_ray_distance = max(P.ray_distance, 1.5 * edge) if spread else P.ray_distance
+                    for batch in [plist] if spread else plan[tile]:
                         buf = uv0 - off
                         buf[~np.isin(lpat, batch)] = -10.0
-                        bake_uv.data.foreach_set("uv", buf.reshape(-1))
-                        me.uv_layers.active = bake_uv
+                        target.data.uv_layers["_stitcher_bake_uv"].data.foreach_set("uv", buf.reshape(-1))
+                        target.data.uv_layers.active = target.data.uv_layers["_stitcher_bake_uv"]
                         bpy.ops.object.select_all(action="DESELECT")
                         # occlusion maps: only the pattern itself may shade itself. Other layers of the
                         # garment (facings, linings, straps underneath) would put black blobs on it.
-                        own_only = kind in ("AO", "THICKNESS") and not getattr(P, "layer_occlusion", False)
-                        for q, h in highs.items():
-                            h.hide_render = bool(own_only and q not in batch)
-                        for p in batch:
-                            highs[p].select_set(True)
-                        low.select_set(True)
-                        context.view_layer.objects.active = low
+                        for h in highs.values():
+                            h.hide_render = spread
+                        for h in [detail] if spread else [highs[p] for p in batch]:
+                            h.select_set(True)
+                        target.select_set(True)
+                        context.view_layer.objects.active = target
                         progress(done / total, f"{low.name}: {NICE.get(kind, 'Surface')} "
                                                f"({done + 1}/{total})")
                         yield {"NORMAL": "NORMAL", "AO": "AO"}.get(kind, "EMIT")
@@ -764,6 +916,16 @@ def bake_object_steps(P, context, low, src, outdir, bk, sc, written, progress):
                 written.append(path)
                 bpy.data.images.remove(img)
     finally:
+        low.hide_render = False
+        for o in (apart, detail):
+            mesh = o.data
+            bpy.data.objects.remove(o)
+            bpy.data.meshes.remove(mesh)
+        for m in source_mats:
+            if m is not None:
+                bpy.data.materials.remove(m)
+        for i in small_images:
+            bpy.data.images.remove(i)
         for nm in hidden:
             o = bpy.data.objects.get(nm)
             if o is not None:
