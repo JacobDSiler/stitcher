@@ -1001,7 +1001,7 @@ class Simulation(SimulationCase):
         for pair in self.scene.sew_pairs:
             a, b = stitching.oriented_groups(self.props, pair)
             a, b = (np.array([v.world_co for v in side[0]]) for side in (a, b))
-            self.assertLess(np.linalg.norm(a - b, axis=1).max(), 0.004)
+            self.assertLess(np.linalg.norm(a - b, axis=1).max(), 0.001)
         self.assertGreater(np.linalg.norm(after[:, :2], axis=1).min(), 0.193)
         self.assertGreater(np.median(after[:, 2]), 0.75)
         self.assertEqual([layer.name for layer in obj.data.uv_layers][0], "UVMap")

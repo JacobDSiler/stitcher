@@ -19,6 +19,7 @@ from .solver import Cloth, dot
 NEAR = 8  # nodes of the coarse net that share in moving a particle
 SLACK = 1.03  # the net only takes over where cloth is stretched further than this
 EASE = 0.008  # how far a pattern's outline may move in one step, metres
+CRACK = 0.008  # a gap this small along a seam is closed on the real mesh, metres
 ROUND = 0.6  # how much the surface bulges between particles (Phong tessellation)
 
 
@@ -452,6 +453,46 @@ class Light:
         self.count = np.maximum(np.bincount(mesh.vertex[self.carried], minlength=len(mesh.x)), 1)
         self.moved = np.bincount(mesh.vertex[self.carried], minlength=len(mesh.x)) > 0
         self.linings = self._linings(trees)
+        self.facing = self._facing()
+
+    def _facing(self):
+        """For every real vertex on an open seam: the spot across from it, as
+        (vertex, one, other, share of the other)."""
+        m = self.mesh
+        rows = []
+        for seam in m.seams:
+            sides = []
+            for run in seam:
+                run = np.asarray(run)
+                run = run[run >= 0]
+                sides.append((m.vertex[run], _arc(m.flat, run)) if len(run) > 1 else None)
+            if None in sides or min(s[1][-1] for s in sides) <= 0:
+                continue
+            for (v, arc), (w, other) in (sides, sides[::-1]):
+                at = arc / arc[-1] * other[-1]
+                k = np.clip(np.searchsorted(other, at, "right") - 1, 0, len(w) - 2)
+                share = np.clip((at - other[k]) / np.maximum(other[k + 1] - other[k], 1e-12), 0, 1)
+                rows.append(np.column_stack([v, w[k], w[k + 1], share]))
+        if not rows:
+            return None
+        rows = np.concatenate(rows)
+        v, a, b = rows[:, :3].astype(np.int64).T
+        apart = (v != a) & (v != b)
+        return v[apart], a[apart], b[apart], rows[apart, 3]
+
+    def _close(self, out):
+        """Bring the real edges of closed seams together. The light copy's seams
+        are shut, but between its particles each side follows its own cloth."""
+        if self.facing is None:
+            return
+        v, a, b, share = self.facing
+        for _ in range(2):
+            across = out[a] * (1 - share)[:, None] + out[b] * share[:, None] - out[v]
+            far = np.sqrt(dot(across, across))
+            shut = np.clip(2 - far / CRACK, 0, 1)  # not while it is still being pulled together
+            count = np.maximum(np.bincount(v, minlength=len(out)), 1)
+            for k in range(3):
+                out[:, k] += np.bincount(v, across[:, k] * shut / 2, len(out)) / count
 
     def _strain(self, under):
         """How far the real cloth is stretched over each light triangle, folds
@@ -555,6 +596,7 @@ class Light:
         v, n = self.mesh.vertex[self.carried], len(self.mesh.x)
         out = np.stack([np.bincount(v, place[self.carried, k], n) for k in range(3)], 1) / self.count[:, None]
         out[~self.moved] = self.mesh.x[~self.moved]
+        self._close(out)
         for v, t, share, away in self.linings:
             a, b, c = (out[t[:, k]] for k in range(3))
             n = np.cross(b - a, c - a)
