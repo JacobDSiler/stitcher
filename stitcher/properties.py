@@ -125,6 +125,11 @@ class STITCHER_SceneProps(bpy.types.PropertyGroup):
         description="In Object Mode, UV editors show the garment's flat patterns",
         default=True, update=_redraw,
     )
+    match_pieces: BoolProperty(
+        name="Matching Pieces",
+        description="Edit Pattern changes pieces cut the same along with it: the other sleeve, linings, copies",
+        default=True,
+    )
     show_overlays: BoolProperty(name="Show Overlays", default=True, update=_redraw)
     show_boundaries: BoolProperty(name="Boundaries", default=True, update=_redraw)
     show_seams: BoolProperty(name="Segments and Sewing", default=True, update=_redraw)

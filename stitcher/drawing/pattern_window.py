@@ -12,10 +12,12 @@ SELECTED = (1.0, 0.85, 0.2)
 OUTLINE = (0.08, 0.09, 0.11, 1.0)
 
 _handles = []
-_cloth = {}  # object name -> (garment, [(pattern, batch, texture, color)], outline batches)
-_seams = {"key": None, "lines": []}
+_cloth = {}  # object name -> _Cloth
+_seams = {"key": None, "lines": [], "shapes": {}}
 _highlight = {"key": None, "batch": None}
 _shaders = {}
+tool = {}  # what Edit Pattern is showing
+BAD = (1.0, 0.25, 0.2, 1.0)
 
 
 def _cloth_shader():
@@ -60,65 +62,79 @@ def _look(material):
     return None, None, _to_screen(material.diffuse_color[:3])
 
 
-def _build_cloth(obj, garment):
-    import gpu
-    from gpu_extras.batch import batch_for_shader
+class _Cloth:
+    """Batches of one garment, made anew only for patterns that change shape."""
 
-    from ..fabrics import UV_NAME
+    def __init__(self, obj, garment):
+        from ..fabrics import UV_NAME
 
-    me = obj.data
-    plain = gpu.shader.from_builtin("UNIFORM_COLOR")
-    fabric = None
-    if UV_NAME in me.uv_layers:
-        fabric = np.empty(len(me.loops) * 2, np.float32)
-        me.uv_layers[UV_NAME].data.foreach_get("uv", fabric)
-        fabric = fabric.reshape(-1, 2)
-    slots = np.empty(len(me.polygons), np.int32)
-    me.polygons.foreach_get("material_index", slots)
-    face_of = np.empty(len(me.loop_triangles), np.int32)
-    me.loop_triangles.foreach_get("polygon_index", face_of)
-    looks = {}
-    parts = []
-    order = np.argsort(garment.tri_owner, kind="stable")
-    starts = np.searchsorted(garment.tri_owner[order], np.arange(garment.count + 1))
-    for p in range(garment.count):
-        mine = order[starts[p]:starts[p + 1]]
-        if not len(mine):
-            continue
-        slot = int(slots[face_of[mine[0]]])
-        if slot not in looks:
-            looks[slot] = _look(me.materials[slot] if slot < len(me.materials) else None)
-        image, place, tint = looks[slot]
-        pos = garment.local[garment.tris[mine].reshape(-1)].astype(np.float32)
-        if image is not None and fabric is not None and image.size[0]:
-            uv = fabric[garment.tri_corner[mine].reshape(-1)].astype(np.float64)
+        me = obj.data
+        self.garment = garment
+        self.fabric = None
+        if UV_NAME in me.uv_layers:
+            fabric = np.empty(len(me.loops) * 2, np.float32)
+            me.uv_layers[UV_NAME].data.foreach_get("uv", fabric)
+            self.fabric = fabric.reshape(-1, 2)
+        slots = np.empty(len(me.polygons), np.int32)
+        me.polygons.foreach_get("material_index", slots)
+        face_of = np.empty(len(me.loop_triangles), np.int32)
+        me.loop_triangles.foreach_get("polygon_index", face_of)
+        order = np.argsort(garment.tri_owner, kind="stable")
+        starts = np.searchsorted(garment.tri_owner[order], np.arange(garment.count + 1))
+        self.rows = [order[starts[p]:starts[p + 1]] for p in range(garment.count)]
+        looks = {}
+        self.looks = {}
+        for p, mine in enumerate(self.rows):
+            if len(mine):
+                slot = int(slots[face_of[mine[0]]])
+                if slot not in looks:
+                    looks[slot] = _look(me.materials[slot] if slot < len(me.materials) else None)
+                self.looks[p] = looks[slot]
+        edges = garment.outline_edges()
+        owner = garment.owner[edges[:, 0]]
+        self.edges = {p: edges[owner == p].reshape(-1) for p in np.unique(owner).tolist()}
+        self.shapes = np.full(garment.count, -1)
+        self.parts, self.borders = {}, {}
+
+    def update(self):
+        g = self.garment
+        if g.print is not None:
+            self.fabric = g.print.astype(np.float32)
+        for p in np.nonzero(self.shapes != g.shape)[0].tolist():
+            if p in self.looks:
+                self._build(p)
+            self.shapes[p] = g.shape[p]
+
+    def _build(self, p):
+        import gpu
+        from gpu_extras.batch import batch_for_shader
+
+        g, mine = self.garment, self.rows[p]
+        image, place, tint = self.looks[p]
+        pos = g.local[g.tris[mine].reshape(-1)].astype(np.float32)
+        if image is not None and self.fabric is not None and image.size[0]:
+            uv = self.fabric[g.tri_corner[mine].reshape(-1)].astype(np.float64)
             if place is not None:
                 a = place.inputs["Rotation"].default_value[2]
                 turn = np.array([[np.cos(a), np.sin(a)], [-np.sin(a), np.cos(a)]])
                 uv = (uv - np.array(place.inputs["Location"].default_value[:2])) @ turn.T
                 uv = uv / np.array(place.inputs["Scale"].default_value[:2])
             uv -= np.floor(uv.min(0))
-            shader = _cloth_shader()
-            batch = batch_for_shader(shader, "TRIS", {"pos": pos, "uv": uv.astype(np.float32)})
-            parts.append((p, batch, image.name, tint))
+            batch = batch_for_shader(_cloth_shader(), "TRIS", {"pos": pos, "uv": uv.astype(np.float32)})
+            self.parts[p] = batch, image.name, tint
         else:
-            parts.append((p, batch_for_shader(plain, "TRIS", {"pos": pos}), None, tint))
-    line = gpu.shader.from_builtin("POLYLINE_UNIFORM_COLOR")
-    edges = garment.outline_edges()
-    owner = garment.owner[edges[:, 0]]
-    borders = {}
-    for p in np.unique(owner).tolist():
-        pts = garment.local[edges[owner == p].reshape(-1)]
-        borders[p] = batch_for_shader(line, "LINES", {"pos": np.c_[pts, np.zeros(len(pts))].astype(np.float32)})
-    return garment, parts, borders
+            batch = batch_for_shader(gpu.shader.from_builtin("UNIFORM_COLOR"), "TRIS", {"pos": pos})
+            self.parts[p] = batch, None, tint
+        if p in self.edges:
+            pts = g.local[self.edges[p]]
+            self.borders[p] = batch_for_shader(
+                gpu.shader.from_builtin("POLYLINE_UNIFORM_COLOR"), "LINES",
+                {"pos": np.c_[pts, np.zeros(len(pts))].astype(np.float32)})
 
 
-def _build_seams(scene, garments):
-    """Colored sewing, per garment and pattern: [(name, pattern, color, width, batch)]."""
-    import gpu
-    from gpu_extras.batch import batch_for_shader
-
-    shader = gpu.shader.from_builtin("POLYLINE_UNIFORM_COLOR")
+def _find_seams(scene, garments):
+    """Colored sewing, per garment and pattern:
+    {(name, pattern, color, width): [(places, sewn)]}."""
     paired = paired_segments(scene)
     joined = {r.segment_id for p in scene.sew_pairs if p.is_sewn for r in p.group_a}
     twins = {r.segment_id for p in scene.sew_pairs if p.is_sewn for r in p.group_b}
@@ -132,18 +148,34 @@ def _build_seams(scene, garments):
         vertices = [v.vertex_index for v in seg.vertices]
         for run in g.runs(vertices) if seg.segment_id in joined else [g.run(vertices)]:
             run = run[run >= 0]
-            if len(run) < 2:
-                continue
-            pts = g.local[run]
-            key = (seg.object_name, int(g.owner[run[0]]), color, 1.0 if sewn else 0.45)
-            groups.setdefault(key, []).append(np.stack([pts[:-1], pts[1:]], 1).reshape(-1, 2))
-            if sewn:
-                groups[key].append(_notch(pts))
+            if len(run) > 1:
+                key = (seg.object_name, int(g.owner[run[0]]), color, 1.0 if sewn else 0.45)
+                groups.setdefault(key, []).append((run, sewn))
+    return groups
+
+
+def _build_seams(garments):
+    """[(name, pattern, color, width, batch)], keeping what has not changed."""
+    import gpu
+    from gpu_extras.batch import batch_for_shader
+
+    shader = gpu.shader.from_builtin("POLYLINE_UNIFORM_COLOR")
     out = []
-    for (name, p, color, width), parts in groups.items():
-        pts = np.concatenate(parts)
-        batch = batch_for_shader(shader, "LINES", {"pos": np.c_[pts, np.zeros(len(pts))].astype(np.float32)})
-        out.append((name, p, color, width, batch))
+    for key, runs in _seams["runs"].items():
+        g = garments[key[0]]
+        shape = int(g.shape[key[1]])
+        kept = _seams["shapes"].get(key)
+        if kept is None or kept[0] != shape:
+            parts = []
+            for run, sewn in runs:
+                pts = g.local[run]
+                parts.append(np.stack([pts[:-1], pts[1:]], 1).reshape(-1, 2))
+                if sewn:
+                    parts.append(_notch(pts))
+            pts = np.concatenate(parts)
+            kept = shape, batch_for_shader(shader, "LINES", {"pos": np.c_[pts, np.zeros(len(pts))].astype(np.float32)})
+            _seams["shapes"][key] = kept
+        out.append((*key, kept[1]))
     return out
 
 
@@ -186,11 +218,12 @@ def _draw_sheet():
     size = gpu.state.viewport_get()[2:]
     places = {}
     for name, g in garments.items():
-        if name not in _cloth or _cloth[name][0] is not g:
-            _cloth[name] = _build_cloth(scene.objects[name], g)
+        if name not in _cloth or _cloth[name].garment is not g:
+            _cloth[name] = _Cloth(scene.objects[name], g)
+        _cloth[name].update()
         turn, shift = g.matrices()
         places[name] = [_matrix(turn[p], shift[p]) for p in range(g.count)]
-        for p, batch, image, tint in _cloth[name][1]:
+        for p, (batch, image, tint) in sorted(_cloth[name].parts.items()):
             chosen = (name, p) in flat.selected
             if p in g.hidden and not chosen:
                 continue
@@ -213,13 +246,13 @@ def _draw_sheet():
                 line.uniform_float("viewportSize", size)
                 line.uniform_float("lineWidth", 4.0 if chosen else 1.6)
                 line.uniform_float("color", (*SELECTED, 1.0) if chosen else OUTLINE)
-                if p in _cloth[name][2]:
-                    _cloth[name][2][p].draw(line)
+                if p in _cloth[name].borders:
+                    _cloth[name].borders[p].draw(line)
     if props.show_overlays and props.show_seams:
         key = (version(), scene.name, tuple(id(g) for g in garments.values()))
         if _seams["key"] != key:
-            _seams["lines"], _seams["key"] = _build_seams(scene, garments), key
-        for name, p, color, width, batch in _seams["lines"]:
+            _seams["runs"], _seams["shapes"], _seams["key"] = _find_seams(scene, garments), {}, key
+        for name, p, color, width, batch in _build_seams(garments):
             with gpu.matrix.push_pop():
                 gpu.matrix.multiply_matrix(places[name][p])
                 line.bind()
@@ -227,8 +260,43 @@ def _draw_sheet():
                 line.uniform_float("lineWidth", props.line_width * width)
                 line.uniform_float("color", (*color, props.overlay_opacity))
                 batch.draw(line)
+    _draw_tool(props)
     _draw_live(props)
     gpu.state.blend_set("NONE")
+
+
+def _draw_tool(props):
+    """Points and edges of Edit Pattern."""
+    if not tool:
+        return
+    import gpu
+    from gpu_extras.batch import batch_for_shader
+
+    def spots(items):
+        pts = [g.on_sheet(places) for g, places in items if len(places)]
+        pts = np.concatenate(pts) if pts else np.zeros((0, 2))
+        return np.c_[pts, np.zeros(len(pts))].astype(np.float32)
+
+    line = gpu.shader.from_builtin("POLYLINE_UNIFORM_COLOR")
+    for g, places in tool.get("edges", ()):
+        pts = spots([(g, places)])
+        line.bind()
+        line.uniform_float("viewportSize", gpu.state.viewport_get()[2:])
+        line.uniform_float("lineWidth", props.line_width * 2.2)
+        line.uniform_float("color", BAD if tool.get("bad") else HOVER)
+        batch_for_shader(line, "LINES", {"pos": np.stack([pts[:-1], pts[1:]], 1).reshape(-1, 3)}).draw(line)
+    plain = gpu.shader.from_builtin("UNIFORM_COLOR")
+    for items, color, size in (
+        (tool.get("points", ()), (0.05, 0.05, 0.06, 1), 5.5), (tool.get("points", ()), (1, 1, 1, 1), 3.7),
+        (tool.get("bright", ()), BAD if tool.get("bad") else HOVER, 5.5),
+    ):
+        pts = spots(items)
+        if len(pts):
+            plain.bind()
+            plain.uniform_float("color", color)
+            gpu.state.point_size_set(props.line_width * size)
+            batch_for_shader(plain, "POINTS", {"pos": pts}).draw(plain)
+    gpu.state.point_size_set(1.0)
 
 
 def _draw_live(props):

@@ -200,6 +200,8 @@ class STITCHER_OT_pattern_move(PatternMover, bpy.types.Operator):
         return self.begin(context, event)
 
     def modal(self, context, event):
+        if event.type.startswith("TIMER"):
+            return {"PASS_THROUGH"}  # a simulation may be running
         if event.type == "MOUSEMOVE":
             far = max(abs(event.mouse_region_x - self.mouse[0]), abs(event.mouse_region_y - self.mouse[1]))
             if self.moved or far > 4:  # a shaky click is still a click
@@ -236,6 +238,8 @@ class STITCHER_OT_pattern_turn(PatternMover, bpy.types.Operator):
         return self.begin(context, event)
 
     def modal(self, context, event):
+        if event.type.startswith("TIMER"):
+            return {"PASS_THROUGH"}  # a simulation may be running
         if event.type == "MOUSEMOVE":
             x, y = context.region.view2d.region_to_view(event.mouse_region_x, event.mouse_region_y)
             now = math.atan2(y - self.pivot[1], x - self.pivot[0])
@@ -302,6 +306,12 @@ class STITCHER_PT_sheet(bpy.types.Panel):
         layout.prop(context.scene.stitcher, "show_patterns")
         col = layout.column(align=True)
         col.scale_y = 1.3
+        col.operator("stitcher.edit_pattern", text="Edit Pattern (Z)").mode = "POINTS"
+        col.operator("stitcher.edit_pattern", text="Edit Curve (C)").mode = "CURVE"
+        layout.prop(context.scene.stitcher, "match_pieces")
+        layout.prop(context.scene.stitcher_sim, "follow")
+        col = layout.column(align=True)
+        col.scale_y = 1.3
         col.operator("stitcher.edit_sewing", text="Edit Sewing (B)")
         col.operator("stitcher.sew_segments", text="Segment Sewing (N)")
         col.operator("stitcher.free_sewing", text="Free Sewing (M)")
@@ -329,7 +339,10 @@ class STITCHER_PT_sheet(bpy.types.Panel):
 def _header(self, context):
     if context.mode == "OBJECT" and flat.is_window(context.area):
         row = self.layout.row(align=True)
-        row.operator("stitcher.edit_sewing", text="Edit")
+        row.operator("stitcher.edit_pattern", text="Edit Pattern").mode = "POINTS"
+        row.operator("stitcher.edit_pattern", text="Curve").mode = "CURVE"
+        row = self.layout.row(align=True)
+        row.operator("stitcher.edit_sewing", text="Edit Sewing")
         row.operator("stitcher.sew_segments", text="Segment")
         row.operator("stitcher.free_sewing", text="Free")
 
@@ -363,6 +376,8 @@ def register():
     add("stitcher.pattern_move", "G", properties={"grab": True})
     add("stitcher.pattern_turn", "R")
     add("stitcher.pattern_frame", "HOME")
+    add("stitcher.edit_pattern", "Z", properties={"mode": "POINTS"})
+    add("stitcher.edit_pattern", "C", properties={"mode": "CURVE"})
     for key, name in TOOL_KEYS.items():
         add(f"stitcher.{name}", key)
 

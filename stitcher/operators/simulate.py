@@ -11,7 +11,7 @@ from bpy_extras import view3d_utils
 from mathutils import Matrix, Vector
 from mathutils.bvhtree import BVHTree
 
-from .. import avatar, drape, drawing, flat, jobs, properties
+from .. import avatar, drape, drawing, jobs, properties, reshape
 from ..cloth import pieces, solver
 from ..reg import safe_register_classes, safe_unregister_classes
 
@@ -57,11 +57,25 @@ class Session:
         self.new_avatar = None
         self.points = None
         self.frames = 0
+        self.worn = reshape.get_worn(obj)  # the shape the cloth has now, if edited since
+        self.first = self._layout(obj)
+        self.new_cut = self.mesh.cut
+        self.edited = self.worn is not None
         self.drag = None  # (particles, world points)
         self.table = drape.fabric_table(obj)
         self.new_table = None
         self.read_settings()
         self.text, self.share, self.cancelled = "Simulate: getting ready", 0.0, False
+
+    @staticmethod
+    def _layout(obj):
+        return reshape._uv(obj.data, reshape.flat.layer_name(obj)) * obj["md_layout_scale"]
+
+    def recut(self, corners):
+        """A pattern is being reshaped: the flat place of every corner, now."""
+        places = np.zeros((len(self.mesh.owner), 2))
+        places[self.mesh.corners] = corners
+        self.new_cut, self.edited = places, True
 
     def _pins(self, obj):
         group = obj.vertex_groups.get(PIN)
@@ -147,6 +161,9 @@ class Session:
         if self.new_table is not None:
             table, self.new_table = self.new_table, None
             cloth.refabric(table)
+        cut = self.new_cut
+        if cut is not None and self.light.ease(cloth, cut) and cut is self.new_cut:
+            self.new_cut = None
         drag = self.drag
         if drag is not None:
             cloth.hold(np.concatenate([self.pins, drag[0]]), np.concatenate([self.pins_at, drag[1]]))
@@ -171,6 +188,24 @@ class Session:
         if obj is None or obj.type != "MESH" or len(obj.data.vertices) != len(self.before):
             raise Stop("The garment was changed or deleted, so the simulation stopped")
         return obj
+
+    def wear(self, obj, back):
+        """Note which flat shape the cloth has taken on by now."""
+        if back:
+            reshape.set_worn(obj, self.worn if self.worn is not None or not self.edited else self.first)
+            return
+        if not self.edited:
+            return
+        old, new = self.worn if self.worn is not None else self.first, self._layout(obj)
+        g = self.mesh
+        first = np.unique(g.corners, return_index=True)[1]  # a corner for every place
+        tris = first[g.tris]
+        done = reshape.progress(
+            tris, g.tri_owner, self.before[g.vertex[g.corners]], self.points[g.vertex[g.corners]], old, new)
+        if done.min() > 0.93:
+            reshape.set_worn(obj, None)
+        else:
+            reshape.set_worn(obj, old + (new - old) * done[g.owner[g.corners]][:, None])
 
     def show(self, points):
         drape.put_back(self.object(), points)
@@ -206,6 +241,10 @@ on itself. Drag the cloth with the mouse. Space or this button keeps the result,
         name="Frames", default=60, min=1, max=10000, options={"SKIP_SAVE"},
         description="How long to simulate when run from a script")
 
+    settle: bpy.props.BoolProperty(
+        name="Until Settled", default=False, options={"SKIP_SAVE", "HIDDEN"},
+        description="Stop by itself once the cloth has come to rest")
+
     active = None
 
     @classmethod
@@ -224,6 +263,7 @@ on itself. Drag the cloth with the mouse. Space or this button keeps the result,
             for _ in range(self.frames):
                 session.step()
             session.show(session.points)
+            session.wear(session.object(), False)
             session.keep_avatar(context)
         except (Stop, ValueError) as error:
             self.report({"ERROR"}, str(error))
@@ -248,6 +288,7 @@ on itself. Drag the cloth with the mouse. Space or this button keeps the result,
         self.shown = 0
         self.grab = None
         self.quit = False
+        self.settling, self.since, self.still = self.settle, 0, 0
         self.began = time.time()
         cls.active = self
         jobs.running.append(self.session)
@@ -257,7 +298,8 @@ on itself. Drag the cloth with the mouse. Space or this button keeps the result,
         self.timer = context.window_manager.event_timer_add(1 / 30, window=context.window)
         context.window_manager.modal_handler_add(self)
         drawing.tag_dirty()
-        drawing.set_status(context, "Simulating:  Drag the cloth to pull it  |  Space: Keep  |  Esc: Put Back")
+        if not self.settling:
+            drawing.set_status(context, "Simulating:  Drag the cloth to pull it  |  Space: Keep  |  Esc: Put Back")
         return {"RUNNING_MODAL"}
 
     def _work(self):
@@ -294,10 +336,13 @@ on itself. Drag the cloth with the mouse. Space or this button keeps the result,
             return self._finish(context)
         if event.type == "TIMER":
             return {"PASS_THROUGH"}
-        if event.type == "Z" and event.ctrl:
-            return {"RUNNING_MODAL"}  # undo would pull the garment from under it
+        if event.type == "Z" and event.ctrl:  # Blender's undo would pull the garment from under it
+            if event.value == "PRESS" and reshape.take_back(context.scene) == session.name:
+                self.recut(context)
+            return {"RUNNING_MODAL"}
         over = self._view(context, event)
-        if event.type in {"SPACE", "ESC"} and event.value == "PRESS" and (over or event.type == "ESC"):
+        if event.type in {"SPACE", "ESC"} and event.value == "PRESS" and (
+                over or event.type == "ESC" and not self.settling):
             self.ending = "KEEP" if event.type == "SPACE" else "BACK"
             return {"RUNNING_MODAL"}
         if event.type == "LEFTMOUSE":
@@ -326,9 +371,20 @@ on itself. Drag the cloth with the mouse. Space or this button keeps the result,
             session.show(session.points)
             rate = self.shown / max(time.time() - self.began, 0.05)
             session.share = 1.0
+            if self.settling:
+                self.still = self.still + 1 if session.cloth.speed < 0.025 else 0
+                steps = self.shown - self.since
+                if self.grab is None and session.new_cut is None and (steps > 30 and self.still > 8 or steps > 200):
+                    self.ending = "KEEP"
             session.text = f"Simulate: step {self.shown}" + (f", {rate:.1f} a second" if self.shown > 3 else "")
             drawing.redraw()
         drawing.refresh_status()
+
+    def recut(self, context):
+        """A pattern was given a new shape."""
+        obj = self.session.object()
+        self.session.recut(self.session._layout(obj))
+        self.since, self.still = self.shown, 0
 
     # -- dragging --------------------------------------------------------
 
@@ -385,6 +441,8 @@ on itself. Drag the cloth with the mouse. Space or this button keeps the result,
                 session.show(session.before)
             elif self.ending != "LOST" and session.points is not None:
                 session.show(session.points)
+            if self.ending != "LOST" and (session.points is not None or self.ending == "BACK"):
+                session.wear(session.object(), self.ending == "BACK")
             session.keep_avatar(context)
         except (Stop, ReferenceError) as stop:
             self.error = self.error or str(stop)
@@ -393,7 +451,7 @@ on itself. Drag the cloth with the mouse. Space or this button keeps the result,
             self.report({"ERROR"}, self.error)
         elif self.ending == "BACK":
             self.report({"INFO"}, "The garment is back as it was")
-        elif session.frames:
+        elif session.frames and not self.settling:
             self.report({"INFO"}, f"Simulated {session.frames} steps with {len(session.light.start)} particles")
         return {"FINISHED"}
 
@@ -403,7 +461,9 @@ on itself. Drag the cloth with the mouse. Space or this button keeps the result,
         if self.session in jobs.running:
             jobs.running.remove(self.session)
         context.window_manager.event_timer_remove(self.timer)
-        drawing.set_status(context, None)
+        if not self.settling:
+            drawing.set_status(context, None)
+        reshape.history.clear()
         _settle(context, self.session)
 
     def cancel(self, context):
@@ -535,6 +595,9 @@ class STITCHER_Simulation(bpy.types.PropertyGroup):
                     "Turn off to drape from the flat pattern sizes")
     layers: bpy.props.BoolProperty(
         name="Cloth on Cloth", default=True, description="Layers rest on each other instead of passing through")
+    follow: bpy.props.BoolProperty(
+        name="3D Follows 2D", default=True,
+        description="After a pattern is edited, simulate until the garment has settled into its new shape")
     fall: bpy.props.BoolProperty(
         name="Allow Falling", default=False, description="Simulate even with no avatar or pins to hold the garment")
     gravity: bpy.props.FloatProperty(name="Gravity", default=1.0, min=-2, max=3)

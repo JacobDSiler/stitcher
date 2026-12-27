@@ -46,6 +46,21 @@ def is_garment(obj):
     )
 
 
+def layer_name(obj):
+    """The UV map that holds the flat pattern."""
+    me = obj.data
+    if "md_pattern" in me.attributes:
+        return "UVMap"
+    return PATTERN if PATTERN in me.uv_layers else me.uv_layers.active.name
+
+
+def corners_of(garment):
+    """Place index of every mesh corner."""
+    out = np.zeros(int(garment.tri_corner.max()) + 1, np.int64)
+    out[garment.tri_corner.ravel()] = garment.tris.ravel()
+    return out
+
+
 def _get(collection, name, count, width=1, kind=np.int32):
     out = np.empty(count * width, kind)
     collection.foreach_get(name, out)
@@ -62,7 +77,7 @@ class FlatGarment:
         corner = _get(me.loops, "vertex_index", nl).astype(np.int64)
         total = _get(me.polygons, "loop_total", len(me.polygons))
         md = "md_pattern" in me.attributes
-        layer = me.uv_layers.get("UVMap") if md else me.uv_layers.get(PATTERN) or me.uv_layers.active
+        layer = me.uv_layers[layer_name(obj)]
         uv = _get(layer.data, "uv", nl, 2, np.float32).astype(np.float64)
         me.calc_loop_triangles()
         tris = _get(me.loop_triangles, "loops", len(me.loop_triangles), 3)
@@ -118,6 +133,8 @@ class FlatGarment:
         self.hidden = set(obj.get("md_hidden_patterns", []))  # invisible helper cloth
         self.offset = np.zeros(2)
         self.unit = 1.0
+        self.shape = np.zeros(self.count, np.int64)  # goes up when a pattern is reshaped
+        self.print = None  # fabric places per corner, while a pattern is being reshaped
         self.read_places(obj)
 
     # -- placement -------------------------------------------------------
@@ -144,6 +161,32 @@ class FlatGarment:
         turn, shift = self.matrices()
         owner = self.owner[places]
         return np.einsum("nij,nj->ni", turn[owner], self.local[places]) + shift[owner]
+
+    # -- reshaping -------------------------------------------------------
+
+    def recut(self, patterns, fabric):
+        """``local`` has changed for these patterns."""
+        self.shape[patterns] += 1
+        self.print = fabric
+        touch()
+
+    def settle(self, obj, patterns):
+        """After an edit: measure the patterns again, without moving them."""
+        for p in patterns:
+            mine = self.owner == p
+            low, high = self.local[mine].min(0), self.local[mine].max(0)
+            shift = (low + high) / 2
+            self.low[p], self.high[p] = low + self.centre[p], high + self.centre[p]
+            # The placement turns about the centre, which moves
+            c, s = math.cos(self.places[p, 2]), math.sin(self.places[p, 2])
+            self.places[p, :2] += np.array([c * shift[0] - s * shift[1], s * shift[0] + c * shift[1]]) - shift
+            self.centre[p] += shift
+            self.local[mine] -= shift
+            self.shape[p] += 1
+        self.print = None
+        if PLACE in obj or np.abs(self.places).max() > 1e-9:
+            self.write_places(obj)
+        touch()
 
     # -- lookups ---------------------------------------------------------
 
@@ -272,6 +315,12 @@ def sheet(scene=None):
     if set(out) != _arranged.get("names"):
         _arranged["names"] = set(out)
         changed = True
+    known = _arranged.get("laid", {})
+    if changed and set(known) == set(out):  # reread: everything stays where it was
+        for name, g in out.items():
+            g.offset, g.unit = known[name]
+        changed = False
+        _arranged["version"] += 1
     if changed:
         x, top = 0.0, 0.0
         for g in out.values():
@@ -282,16 +331,27 @@ def sheet(scene=None):
         unit = max(x - GAP, top, 1e-6)
         for g in out.values():
             g.unit = unit
+        _arranged["laid"] = {name: (g.offset, unit) for name, g in out.items()}
         _arranged["version"] += 1
+    if changed or len(_garments) > len(out):
         for name in [n for n in _garments if scene.objects.get(n) is None]:
             del _garments[name]
         selected.intersection_update({(n, p) for n, g in out.items() for p in range(g.count)})
     return out
 
 
+def reread(name):
+    """A garment's flat shape was replaced."""
+    _garments.pop(name, None)
+    _arranged["laid"] = {}
+    touch()
+
+
 def forget():
     """After undo or loading a file, read everything again."""
     _garments.clear()
+    if _arranged.get("file") != bpy.data.filepath:
+        _arranged["file"], _arranged["laid"] = bpy.data.filepath, {}
     _arranged["names"] = None
     _arranged["version"] += 1
 

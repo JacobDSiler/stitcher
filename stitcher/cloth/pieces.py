@@ -18,6 +18,7 @@ from .solver import Cloth, dot
 
 NEAR = 8  # nodes of the coarse net that share in moving a particle
 SLACK = 1.03  # the net only takes over where cloth is stretched further than this
+EASE = 0.008  # how far a pattern's outline may move in one step, metres
 ROUND = 0.6  # how much the surface bulges between particles (Phong tessellation)
 
 
@@ -93,9 +94,11 @@ class Mesh:
     ``x`` vertex positions (world, metres); ``vertex`` and ``owner`` and
     ``flat`` per place; ``tris`` in places; ``owner_tris``; ``seams``: pairs of
     runs of places (with -1 where a run leaves its pattern), start to start;
-    ``fabric`` per triangle, see ``solver.Cloth``."""
+    ``fabric`` per triangle, see ``solver.Cloth``. ``cut`` is the flat shape to
+    drape to, when the pattern was edited since the cloth took its shape."""
 
-    def __init__(self, x, vertex, owner, flat, tris, tri_owner, seams, fabric, hidden=()):
+    def __init__(self, x, vertex, owner, flat, tris, tri_owner, seams, fabric, hidden=(), cut=None):
+        self.cut = cut
         self.x, self.vertex, self.owner, self.flat = x, vertex, owner, flat
         self.tris, self.tri_owner, self.seams, self.fabric = tris, tri_owner, seams, fabric
         self.hidden = set(hidden)
@@ -416,6 +419,8 @@ class Light:
         self.mesh, self.h = mesh, h
         self.flat, self.piece, self.tris, self.fabric, self.weld = flat, piece, tris, fabric, weld
         x = np.empty((len(flat), 3))
+        self.over = np.zeros((len(flat), 3), np.int64)  # the real triangle each particle is on
+        self.over_share = np.zeros((len(flat), 3))
         n = len(mesh.owner)
         self.on = np.zeros((n, 3), np.int64)
         self.share = np.zeros((n, 3))
@@ -428,6 +433,7 @@ class Light:
                 continue
             at = slice(first[p], first[p + 1])
             which, share, _off = _where(flat[at], shape, local, tree)
+            self.over[at], self.over_share[at] = used[local[which]], share
             x[at] = np.einsum("ij,ijk->ik", share, mesh.x[mesh.vertex[used[local[which]]]])
             rows = np.nonzero(tri_piece == p)[0]
             t = tris[rows]
@@ -570,10 +576,33 @@ class Light:
         if keep_folds:
             cloth.take_in(self.strain, 0.3 * self.h)
         self._net(cloth)
+        self.cut = self.mesh.flat
         return cloth
+
+    def ease(self, cloth, cut):
+        """Take the cloth a little way towards a new cut, so it is not torn about.
+        True once it is there."""
+        far = np.linalg.norm(cut - self.cut, axis=1).max(initial=0)
+        if far < 1e-7:
+            return True
+        self.cut = self.cut + (cut - self.cut) * min(1.0, EASE / far)
+        self.reshape(cloth, self.cut)
+        return far <= EASE
+
+    def reshape(self, cloth, cut):
+        """Cut the patterns anew: ``cut`` has the new flat place of every place of
+        the real mesh. The cloth keeps its folds and grows or shrinks to fit."""
+        moved = cut - self.mesh.flat
+        flat = self.flat + np.einsum("ij,ijk->ik", self.over_share, moved[self.over])
+        length = None
+        if self.net_edges is not None:
+            a, b, worn, slack = self.net_edges
+            length = slack * np.linalg.norm((flat[a] - flat[b]) * worn, axis=1)
+        cloth.reshape(flat, length)
 
     def _net(self, cloth):
         """Coarse nodes about four particles apart on every pattern."""
+        self.net_edges = None
         reach = 4 * self.h
         nodes, edges, length, on = [], [], [], np.zeros((len(self.flat), NEAR), np.int64)
         share = np.zeros((len(self.flat), NEAR))
@@ -636,6 +665,7 @@ class Light:
             length.append(long)
         if nodes and sum(len(e) for e in edges):
             nodes, edges, length = np.concatenate(nodes), np.concatenate(edges), np.concatenate(length)
+            worn, slack = np.ones((len(edges), 2)), 1.0
             if cloth.taken is not None:
                 # As long as the cloth between two nodes is now: its folds count
                 t, n = cloth.corners, len(nodes)
@@ -645,7 +675,9 @@ class Light:
                 local = [np.bincount(at.ravel(), (weight * cloth.rest[:, k:k + 1]).ravel(), n) / total
                          for k in (0, 1)]
                 way = self.flat[nodes[edges[:, 0]]] - self.flat[nodes[edges[:, 1]]]
-                worn = [(v[edges[:, 0]] + v[edges[:, 1]]) / 2 for v in local]
-                length = SLACK * np.hypot(way[:, 0] * worn[0], way[:, 1] * worn[1])
+                worn = np.stack([(v[edges[:, 0]] + v[edges[:, 1]]) / 2 for v in local], 1)
+                slack = SLACK
+                length = slack * np.linalg.norm(way * worn, axis=1)
+            self.net_edges = nodes[edges[:, 0]], nodes[edges[:, 1]], worn, slack
             stiff = np.full(len(edges), float(np.median(self.fabric[:, :2])))
             cloth.spans(nodes, edges, length, stiff, on, share)

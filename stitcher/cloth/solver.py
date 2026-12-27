@@ -135,7 +135,7 @@ class Cloth:
             return np.stack([np.bincount(self.point, self.own_mass * value[:, k]) for k in range(3)], 1) / self.mass[:, None]
 
         self.x, self.v = gather(now), gather(speed)
-        self.held_from = self.point
+        self.batches = None
         self._build()
         return True
 
@@ -150,7 +150,9 @@ class Cloth:
         for k in range(3):
             np.maximum.at(self.thickness, self.tris[:, k], self.fabric[rows, 7])
         self.stretch = []
-        for batch in color(self.tris, n):
+        if self.batches is None:  # only depends on what is joined to what
+            self.batches = color(self.tris, n)
+        for batch in self.batches:
             r, t = rows[batch], self.tris[batch]
             self.stretch.append((
                 t, self.inverse[r], 1 / (self.fabric[r, :3] * self.area[r, None]), self.w[t], self.rest[r]))
@@ -200,6 +202,24 @@ class Cloth:
         rest[:, 2] *= looser.prod(1)
         self.fabric[:, :2][part] *= tight[part] / TIGHT
         self.rest = rest
+        self._build()
+
+    def reshape(self, flat, length=None):
+        """The patterns were cut differently: new flat places for the particles.
+        ``length`` is what the coarse net's edges measure on them."""
+        flat = np.asarray(flat, np.float64)
+        a, b, c = (flat[self.corners[:, k]] for k in range(3))
+        edges = np.stack([b - a, c - a], -1)
+        det = edges[:, 0, 0] * edges[:, 1, 1] - edges[:, 0, 1] * edges[:, 1, 0]
+        old = self.inverse[:, 0, 0] * self.inverse[:, 1, 1] - self.inverse[:, 0, 1] * self.inverse[:, 1, 0]
+        good = (det * old > 0) & (np.abs(det) > 2e-9)  # turned over or gone: keep the old one
+        self.inverse[good] = np.linalg.inv(edges[good])
+        self.area[good] = np.abs(det[good]) / 2
+        self.flat = flat
+        self._weigh()
+        self.mass = np.bincount(self.point, self.own_mass)
+        if self.net_from is not None and length is not None:
+            self.net_from = (*self.net_from[:2], length, *self.net_from[3:])
         self._build()
 
     def refabric(self, table):

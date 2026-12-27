@@ -7,7 +7,7 @@ import bpy
 import numpy as np
 from mathutils import Matrix
 
-from . import flat, properties, stitching
+from . import flat, properties, reshape, stitching
 from .cloth import pieces, solver
 
 # Fabric values are kept as MD writes them: stretch in g/s2 (1e-3 N/m), bending in
@@ -149,8 +149,14 @@ def gather(scene, obj):
     face = flat._get(me.loop_triangles, "polygon_index", len(me.loop_triangles))
     fabric = per_face[np.minimum(slot[face], len(per_face) - 1)]
     vertex = g.place_of if g.places_first is not None else place
-    where = g.local + g.centre[g.owner]
-    return pieces.Mesh(world_points(obj), vertex, g.owner, where, g.tris, g.tri_owner, seams, fabric, g.hidden)
+    where, cut = g.local + g.centre[g.owner], None
+    worn = reshape.get_worn(obj)
+    if worn is not None:  # edited since: the cloth still has its old shape
+        where, cut = where.copy(), where
+        where[g.tris.ravel()] = worn[g.tri_corner.ravel()]
+    mesh = pieces.Mesh(world_points(obj), vertex, g.owner, where, g.tris, g.tri_owner, seams, fabric, g.hidden, cut)
+    mesh.corners = flat.corners_of(g)  # to read later edits
+    return mesh
 
 
 def _split_runs(g, runs):

@@ -21,7 +21,7 @@ import stitcher  # noqa: E402
 
 stitcher.register()
 
-from stitcher import avatar, detection, drape, drawing, flat, identity, outline, picking, properties, stitching  # noqa: E402
+from stitcher import avatar, detection, drape, drawing, flat, identity, outline, picking, properties, reshape, stitching  # noqa: E402
 from stitcher.operators import edit_sewing, magic_run, toggle_point  # noqa: E402
 
 
@@ -928,7 +928,7 @@ def cylinder(radius, low, high, sides=32):
     return obj
 
 
-class Simulation(Case):
+class SimulationCase(Case):
     def settings(self, **values):
         sim = self.scene.stitcher_sim
         for name in ("distance", "steps", "keep_folds", "layers", "fall", "gravity", "friction"):
@@ -948,6 +948,14 @@ class Simulation(Case):
         self.assertTrue(np.isfinite(out).all())
         return out
 
+    def md(self, **shape):
+        path = fake_md.write_shirt(os.path.join(tempfile.mkdtemp(), "shirt.zprj"))
+        fake_md.add_avatar(path, **shape)
+        bpy.ops.stitcher.import_md("EXEC_DEFAULT", filepath=path)
+        return bpy.context.view_layer.objects.active, path
+
+
+class Simulation(SimulationCase):
     def test_hanging_cloth_has_its_true_length(self):
         """A metre of cloth stretches by weight * g / (2 * stiffness)."""
         for distance in (40, 20):
@@ -1014,12 +1022,6 @@ class Simulation(Case):
         self.assertGreater(after[top, 2].min(), after[~top, 2].min() - 0.01)
         self.assertGreater(after[top, 2].min(), 0.8)
 
-    def md(self, **shape):
-        path = fake_md.write_shirt(os.path.join(tempfile.mkdtemp(), "shirt.zprj"))
-        fake_md.add_avatar(path, **shape)
-        bpy.ops.stitcher.import_md("EXEC_DEFAULT", filepath=path)
-        return bpy.context.view_layer.objects.active, path
-
     def test_avatar_is_read_from_the_project(self):
         obj, path = self.md(radius=100.0)
         parts = avatar.read(path)
@@ -1069,6 +1071,173 @@ class Simulation(Case):
         self.assertAlmostEqual(values["density"], 250e-6, 9)
         self.assertEqual(values["preset"], "Denim")
         self.assertAlmostEqual(drape.fabric_table(obj)[0, 6], 0.25, 6)
+
+
+class Reshaping(SimulationCase):
+    """Edit Pattern: the 2D shape changes, everything on it stays."""
+
+    def shirt(self):
+        obj, _path = self.md(radius=100.0, low=-600.0)
+        return obj, flat.sheet(self.scene)[obj.name]
+
+    def corner(self, outline, x, y):
+        shape = outline.shape(0)[outline.points[0]]
+        return int(np.argmin(np.abs(shape - (x, y)).sum(1)))
+
+    def edit(self, obj, g, pattern, points, step, match=False):
+        outline = reshape.Outline(g, pattern)
+        chosen = {self.corner(outline, *p) for p in points}
+        edit = reshape.Edit(obj, g, outline, 0, outline.follow_points(0, chosen), match)
+        fits = edit.move(step)
+        edit.keep(obj)
+        return fits
+
+    def test_points_and_edges(self):
+        obj, g = self.shirt()
+        outline = reshape.Outline(g, 0)
+        self.assertEqual([len(p) for p in outline.points], [4])
+        lengths = sorted(outline.length(0, k) for k in range(4))
+        np.testing.assert_allclose(lengths, [0.3, 0.3, 0.4, 0.4], atol=1e-3)
+
+    def test_edge_moves_by_exactly_that_much(self):
+        obj, g = self.shirt()
+        places = reshape.layout(g)
+        self.edit(obj, g, 0, [(-0.15, -0.2), (0.15, -0.2)], (0, -0.1))
+        np.testing.assert_allclose(g.high[0] - g.low[0], (0.3, 0.5), atol=1e-4)
+        np.testing.assert_allclose(g.high[1] - g.low[1], (0.3, 0.4), atol=1e-4)
+        after = flat.FlatGarment(obj)  # as stored
+        np.testing.assert_allclose(after.high[0] - after.low[0], (0.3, 0.5), atol=1e-4)
+        np.testing.assert_allclose(reshape.layout(after), reshape.layout(g), atol=1e-4)
+        # The far edge stays put, the inside spreads evenly
+        moved = reshape.layout(after) - places
+        mine = np.repeat(g.tri_owner == 0, 3)[np.argsort(g.tri_corner.ravel())]
+        y = places[mine, 1] - places[mine, 1].min()
+        np.testing.assert_allclose(moved[mine, 1], -0.1 * (1 - y / 0.4), atol=2e-3)
+        self.assertLess(np.abs(moved[~mine]).max(), 1e-6)
+        np.testing.assert_allclose(reshape.get_worn(obj), places, atol=1e-4)
+        layout = np.empty(len(obj.data.vertices) * 3, np.float32)
+        obj.data.attributes["md_layout"].data.foreach_get("vector", layout)
+        corner = flat._get(obj.data.loops, "vertex_index", len(obj.data.loops))
+        np.testing.assert_allclose(layout.reshape(-1, 3)[corner, :2], reshape.layout(after), atol=3e-4)
+
+    def test_print_is_not_stretched(self):
+        obj, g = self.shirt()
+
+        def scale():
+            fabric, place = reshape._uv(obj.data, "Fabric"), reshape.layout(flat.FlatGarment(obj))
+            t = g.tri_corner[g.tri_owner == 0]
+            a, b = fabric[t[:, 1]] - fabric[t[:, 0]], place[t[:, 1]] - place[t[:, 0]]
+            return np.linalg.norm(a, axis=1) / np.linalg.norm(b, axis=1)
+
+        before = scale()
+        self.edit(obj, g, 0, [(0.15, 0.2)], (0.05, 0.08))
+        np.testing.assert_allclose(scale(), before, rtol=0.01)
+
+    def test_seams_survive(self):
+        obj, g = self.shirt()
+        before = [[r.segment_id for r in (*p.group_a, *p.group_b)] for p in self.scene.sew_pairs]
+        count = len(obj.data.vertices), len(obj.data.polygons)
+        self.edit(obj, g, 0, [(0.15, 0.2)], (0.05, 0.0))
+        self.assertEqual(before, [[r.segment_id for r in (*p.group_a, *p.group_b)] for p in self.scene.sew_pairs])
+        self.assertEqual(count, (len(obj.data.vertices), len(obj.data.polygons)))
+        for pair in self.scene.sew_pairs:
+            self.assertIsNotNone(stitching.oriented_groups(self.props, pair))
+
+    def test_matching_pieces_change_together(self):
+        obj, g = self.shirt()
+        self.assertEqual([p for p, _m in reshape.matching(obj, g, 0)], [1])
+        self.assertEqual(reshape.matching(obj, g, 2), [])
+        self.edit(obj, g, 0, [(-0.15, -0.2), (0.15, -0.2)], (0, -0.1), match=True)
+        np.testing.assert_allclose((g.high - g.low)[:2], [(0.3, 0.5)] * 2, atol=1e-3)
+
+    def test_mirrored_piece(self):
+        a = grid("Half", 8, 8, size=(0.4, 0.4))
+        for v in a.data.vertices:  # a slanted side tells left from right
+            v.co.x = v.co.x * (1 - 0.8 * v.co.y) + 0.1
+        b = a.copy()
+        b.data = a.data.copy()
+        self.scene.collection.objects.link(b)
+        for v in b.data.vertices:
+            v.co.x = -v.co.x
+        b.data.flip_normals()  # still facing the same way
+        select(a, b)
+        bpy.context.view_layer.objects.active = a
+        bpy.ops.object.join()
+        bpy.ops.stitcher.detect_boundaries()
+        reshape.prepare(a)
+        g = flat.sheet(self.scene)["Half"]
+        (other, mirrored), = reshape.matching(a, g, 0)
+        self.assertEqual((other, mirrored), (1, True))
+        outline = reshape.Outline(g, 0)
+        k = int(np.argmax(outline.shape(0)[outline.points[0]][:, 0]))
+        edit = reshape.Edit(a, g, outline, 0, outline.follow_points(0, {k}))
+        edit.move((0.05, 0.0))
+        step = g.local - edit.start
+        self.assertAlmostEqual(step[g.owner == 0, 0].max(), 0.05, 4)
+        self.assertAlmostEqual(step[g.owner == 1, 0].min(), -0.05, 3)
+
+    def test_folding_over_is_stopped(self):
+        obj, g = self.shirt()
+        outline = reshape.Outline(g, 0)
+        k = self.corner(outline, 0.15, 0.2)
+        edit = reshape.Edit(obj, g, outline, 0, outline.follow_points(0, {k}), False)
+        self.assertTrue(edit.move((-0.05, 0)))
+        good = g.local.copy()
+        self.assertFalse(edit.move((-0.6, -0.6)))
+        np.testing.assert_array_equal(g.local, good)
+        edit.undo()
+        np.testing.assert_array_equal(g.local, edit.start)
+
+    def test_bending_an_edge(self):
+        obj, g = self.shirt()
+        outline = reshape.Outline(g, 0)
+        for share in (0.3, 0.5, 0.8):
+            value = outline.follow_curve(0, 0, share)
+            self.assertAlmostEqual(value.max(), 1.0, 1)
+            self.assertAlmostEqual(np.abs(value[outline.points[0]]).max(), 0, 6)
+
+    def test_turned_piece_stays_where_it_is(self):
+        obj, g = self.shirt()
+        g.places[0] = (0.1, 0.2, 0.7)
+        g.write_places(obj)
+        outline = reshape.Outline(g, 0)
+        far = outline.runs[0][outline.points[0][self.corner(outline, -0.15, 0.2)]]
+        before = g.on_sheet(np.array([far]))
+        self.edit(obj, g, 0, [(0.15, -0.2)], (0.1, -0.1))
+        np.testing.assert_allclose(g.on_sheet(np.array([far])), before, atol=1e-6)
+        flat.forget()  # and after an undo, read again
+        g = flat.sheet(self.scene)[obj.name]
+        np.testing.assert_allclose(g.on_sheet(np.array([far])), before, atol=1e-4)
+
+    def test_cloth_takes_on_the_new_length(self):
+        """A pinned sheet, cut 20 cm longer, then 10 cm shorter than at first."""
+        self.settings(distance=30)
+        obj = grid("Sheet", 24, 24, size=(0.6, 0.6))
+        for v in obj.data.vertices:
+            v.co = (v.co.x, 0, v.co.y + 1.0)
+        top = [v.index for v in obj.data.vertices if v.co.z > 1.599]
+        self.pin(obj, top)
+        select(obj)
+        bpy.ops.stitcher.fabric_preset(preset="Cotton")
+        bpy.ops.stitcher.detect_boundaries()
+        self.assertAlmostEqual(np.ptp(self.simulate(obj, 40)[:, 2]), 0.6, delta=0.02)
+        reshape.prepare(obj)
+        for step, length in ((-0.2, 0.8), (0.3, 0.5)):
+            g = flat.sheet(self.scene)["Sheet"]
+            half = (g.high[0] - g.low[0]) / 2
+            self.edit(obj, g, 0, [(-half[0], -half[1]), (half[0], -half[1])], (0, step))
+            self.assertIsNotNone(reshape.get_worn(obj))
+            self.assertAlmostEqual(np.ptp(self.simulate(obj, 20)[:, 2]), length, delta=0.08)
+            self.assertAlmostEqual(np.ptp(self.simulate(obj, 60)[:, 2]), length, delta=0.025)
+            self.assertIsNone(reshape.get_worn(obj))
+
+    def test_taking_back_while_simulating(self):
+        obj, g = self.shirt()
+        before = reshape.layout(g)
+        self.edit(obj, g, 0, [(0.15, 0.2)], (0.05, 0.08))
+        self.assertEqual(reshape.take_back(self.scene), obj.name)
+        np.testing.assert_allclose(reshape.layout(flat.FlatGarment(obj)), before, atol=1e-4)
+        self.assertIsNone(reshape.take_back(self.scene))
 
 
 class PatternSheet(Case):
