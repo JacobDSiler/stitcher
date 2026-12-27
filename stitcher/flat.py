@@ -12,6 +12,7 @@ import bpy
 import numpy as np
 
 PLACE = "stitcher_pattern_places"  # per pattern: x, y in metres, angle
+PATTERN = "Pattern"  # UV map with the flat shape of patterns drawn in Blender, metres
 GAP = 0.1  # between garments on the sheet, metres
 
 
@@ -61,7 +62,7 @@ class FlatGarment:
         corner = _get(me.loops, "vertex_index", nl).astype(np.int64)
         total = _get(me.polygons, "loop_total", len(me.polygons))
         md = "md_pattern" in me.attributes
-        layer = me.uv_layers.get("UVMap") if md else me.uv_layers.active
+        layer = me.uv_layers.get("UVMap") if md else me.uv_layers.get(PATTERN) or me.uv_layers.active
         uv = _get(layer.data, "uv", nl, 2, np.float32).astype(np.float64)
         me.calc_loop_triangles()
         tris = _get(me.loop_triangles, "loops", len(me.loop_triangles), 3)

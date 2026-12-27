@@ -14,6 +14,7 @@ from .cloth import pieces, solver
 # g mm2/s2 (1e-9 N m), density in g/mm2 (1e3 kg/m2), thickness in mm.
 STRETCH, BEND, DENSITY, THICKNESS = 1e-3, 1e-9, 1e3, 1e-3
 BODY = "stitcher_avatar"  # marks avatars we made
+running = set()  # names of garments being simulated now
 
 
 def _preset(stretch_weft, stretch_warp, shear, bend_weft, bend_warp, bend_bias, gsm, thickness):
@@ -59,6 +60,12 @@ def _row(values):
     ]
 
 
+def fabric_table(obj):
+    """One row per material slot, numbered in the last column."""
+    rows = [_row(physics_of(m)) for m in obj.data.materials] or [_row(PRESETS["Cotton"])]
+    return np.column_stack([rows, np.arange(len(rows))])
+
+
 def world_points(obj):
     co = flat._get(obj.data.vertices, "co", len(obj.data.vertices), 3, np.float32).astype(np.float64)
     m = np.array(obj.matrix_world)
@@ -68,11 +75,12 @@ def world_points(obj):
 def lay_flat(obj):
     """Give patterns drawn in Blender their flat shape, before they are draped.
 
-    A piece that is flat now is its own pattern. Anything else needs a UV map."""
+    A piece that is flat now is its own pattern. Anything else needs a UV map.
+    The shape is kept in a UV map of its own, in metres."""
     from .operators.retopo_prep import weld_ids
 
     me = obj.data
-    if "md_pattern" in me.attributes or "md_layout_scale" in obj:
+    if "md_pattern" in me.attributes or flat.PATTERN in me.uv_layers:
         return
     x = world_points(obj)
     ends = flat._get(me.edges, "vertices", len(me.edges), 2)
@@ -99,12 +107,16 @@ def lay_flat(obj):
         flat2 -= flat2.min(0)
         uv[own] = flat2 + (edge, 0)
         edge += flat2[:, 0].max() + 0.05
-    scale = max(float(uv.max()), 1e-6)
-    layer = me.uv_layers.get("UVMap") or me.uv_layers.new(name="UVMap")
-    me.uv_layers.active = layer
+    active = me.uv_layers.active
+    active = active.name if active else None
+    layer = me.uv_layers.new(name=flat.PATTERN, do_init=False)
+    if layer is None:
+        raise ValueError(f"{obj.name} has no room for another UV map")
     corner = flat._get(me.loops, "vertex_index", len(me.loops))
-    layer.data.foreach_set("uv", (uv[corner] / scale).astype(np.float32).ravel())
-    obj["md_layout_scale"] = scale
+    layer.data.foreach_set("uv", uv[corner].astype(np.float32).ravel())
+    if active:
+        me.uv_layers.active = me.uv_layers[active]
+    obj["md_layout_scale"] = 1.0
     flat.touch()
 
 
@@ -132,7 +144,7 @@ def gather(scene, obj):
             seams.append((runs[0][0], runs[1][0]))
         else:
             seams += _split_runs(g, runs)
-    per_face = np.array([_row(physics_of(m)) for m in me.materials] or [_row(PRESETS["Cotton"])])
+    per_face = fabric_table(obj)
     slot = flat._get(me.polygons, "material_index", len(me.polygons))
     face = flat._get(me.loop_triangles, "polygon_index", len(me.loop_triangles))
     fabric = per_face[np.minimum(slot[face], len(per_face) - 1)]
@@ -172,6 +184,31 @@ def _split_runs(g, runs):
     return out
 
 
+def with_partners(context, obj):
+    """The garment, made one object with whatever it is to be sewn to."""
+    scene = context.scene
+    props = scene.stitcher
+    group = {obj.name}
+    grown = True
+    while grown:
+        grown = False
+        for pair in scene.sew_pairs:
+            if pair.is_sewn:
+                continue
+            names = {
+                s.object_name for g in (pair.group_a, pair.group_b) for r in g
+                if (s := properties.resolve_segment_ref(props, r.segment_id)) is not None}
+            if names & group and not names <= group:
+                group |= names
+                grown = True
+    objects = [obj] + [o for n in sorted(group - {obj.name}) if (o := scene.objects.get(n)) is not None]
+    if len(objects) == 1:
+        return obj
+    for o in objects:
+        lay_flat(o)
+    return stitching._join_objects(context, objects)
+
+
 def body_parts(scene):
     """World points and triangles of whatever the cloth should rest on."""
     body = scene.stitcher_body
@@ -201,12 +238,17 @@ def put_back(obj, points, matrix=None):
     obj.data.update()
 
 
+def avatar_mesh(parts):
+    """All parts of an avatar in one, metres and Z up."""
+    verts = np.concatenate([p.verts for p in parts]) * 0.001
+    verts = np.column_stack([verts[:, 0], -verts[:, 2], verts[:, 1]]).astype(np.float64)
+    base = np.cumsum([0] + [len(p.verts) for p in parts])
+    return verts, np.concatenate([p.tris + b for p, b in zip(parts, base)])
+
+
 def add_avatar(context, name, parts):
     """The avatar as one plain grey mesh, no skin or hair textures."""
-    verts = np.concatenate([p.verts for p in parts]) * 0.001
-    verts = np.column_stack([verts[:, 0], -verts[:, 2], verts[:, 1]])
-    base = np.cumsum([0] + [len(p.verts) for p in parts])
-    tris = np.concatenate([p.tris + b for p, b in zip(parts, base)])
+    verts, tris = avatar_mesh(parts)
     me = bpy.data.meshes.new(name)
     me.vertices.add(len(verts))
     me.vertices.foreach_set("co", verts.astype(np.float32).ravel())

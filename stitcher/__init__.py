@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Stitcher",
     "author": "Serpe",
-    "version": (2, 12, 0),
+    "version": (2, 13, 0),
     "blender": (4, 0, 0),
     "location": "View3D > Sidebar > Stitcher",
     "description": "Detect and visualize boundary seams for mesh stitching (Marvelous Designer workflow). Stable UID identity model.",
@@ -17,18 +17,18 @@ for _name in [n for n in sys.modules if n.startswith(__name__ + ".")]:
 
 import bpy
 
-from . import detection, drawing, identity, jobs, matching, operators, pairing_ops, panels, properties, stitching, toolbar
+from . import detection, drape, drawing, identity, jobs, matching, operators, pairing_ops, panels, properties, stitching, toolbar
 from .data import sew_pairs as data_sew_pairs
 from .drawing import pattern_window as sheet_drawing, sew_indicators
 from .operators import (
     bake_maps, clearance, deform_density, edit_sewing, export_pdf, findings, free_sewing, garments,
     import_md, magic_run, pattern_window, production, reduce, retopo, retopo_native, retopo_prep, sew_free,
-    sew_group, thickness, uv_pack, uv_relax,
+    sew_group, simulate, thickness, uv_pack, uv_relax,
 )
 
 _MODULES = (
     jobs, operators, pairing_ops, sew_free, sew_group, edit_sewing, free_sewing,
-    panels, import_md, magic_run, retopo, retopo_prep, retopo_native, garments, uv_pack,
+    panels, import_md, magic_run, simulate, retopo, retopo_prep, retopo_native, garments, uv_pack,
     bake_maps, thickness, uv_relax, production, reduce, clearance, deform_density, findings,
     export_pdf, pattern_window, toolbar,
 )
@@ -61,7 +61,7 @@ def _depsgraph_update_handler(scene, depsgraph):
         if not isinstance(uid_data, bpy.types.Object):
             continue
         name = uid_data.name
-        if name not in tracked_names:
+        if name not in tracked_names or name in drape.running:
             continue
         geometry = bool(getattr(update, "is_updated_geometry", True))
         transform = bool(getattr(update, "is_updated_transform", True))

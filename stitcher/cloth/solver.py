@@ -11,7 +11,8 @@ from mathutils.bvhtree import BVHTree
 
 GRAVITY = 9.81
 FRAME = 1 / 30
-TIGHT = 0.04
+TIGHT = 0.04  # stretch that tight cloth is solved with
+MOST = 40  # triangles one point can touch at a time
 
 
 def dot(a, b):
@@ -94,11 +95,8 @@ class Cloth:
         self.corners, self.fabric, self.area = tris[good], fabric[good], area[good]
         self.inverse = np.linalg.inv(edges[good])
         self.rest = np.tile((1.0, 1.0, 0.0), (len(self.corners), 1))
-        mass = np.zeros(n)
-        for k in range(3):
-            np.add.at(mass, self.corners[:, k], self.area * self.fabric[:, 6] / 3)
-        mass[mass <= 0] = np.median(mass[mass > 0]) if (mass > 0).any() else 1e-5
-        self.own_mass = mass
+        self.plain = self.fabric.copy()
+        self._weigh()
         self.pull = 0.02  # how far a seam may close in one step, metres
         self.held = np.zeros(0, np.int64)  # pinned or dragged
         self.held_at = np.zeros((0, 3))
@@ -203,6 +201,25 @@ class Cloth:
         self.fabric[:, :2][part] *= tight[part] / TIGHT
         self.rest = rest
         self._build()
+
+    def refabric(self, table):
+        """Fabric values changed while simulating: ``table`` has a row per fabric,
+        and the last column of ``fabric`` says which one a triangle uses."""
+        slot = np.clip(self.fabric[:, 8].astype(np.int64), 0, len(table) - 1)
+        firmer = self.fabric[:, :2] / self.plain[:, :2]
+        self.fabric = np.asarray(table, np.float64)[slot].copy()
+        self.plain = self.fabric.copy()
+        self.fabric[:, :2] *= firmer
+        self._weigh()
+        self.mass = np.bincount(self.point, self.own_mass)
+        self._build()
+
+    def _weigh(self):
+        mass = np.zeros(len(self.weld))
+        for k in range(3):
+            np.add.at(mass, self.corners[:, k], self.area * self.fabric[:, 6] / 3)
+        mass[mass <= 0] = np.median(mass[mass > 0]) if (mass > 0).any() else 1e-5
+        self.own_mass = mass
 
     def _hinges(self, flat, fabric, area):
         """Pairs of triangles sharing an edge, with their bending stiffness."""
@@ -437,18 +454,26 @@ class Cloth:
         slide = p - before[at]
         slide -= normals * dot(slide, normals)[:, None]
         long = np.sqrt(dot(slide, slide)) + 1e-12
-        p -= slide * np.minimum(1.0, body.friction * np.maximum(out, grip) / long)[:, None]
+        # Cloth being pulled together slides over the skin; once sewn, it holds
+        hold = body.friction * (0.08 if len(self.sewn) else 1.0)
+        p -= slide * np.minimum(1.0, hold * np.maximum(out, grip) / long)[:, None]
         x[at] = p
 
     def _layer_contacts(self):
         """Particles close to cloth they are not part of, each on its own side."""
         x, t = self.x, self.tris
-        reach = 0.008
+        # Far enough to notice what fast cloth will run into before the next look
+        apart = self.v - np.median(self.v, axis=0)  # falling together is not a collision
+        fast = np.sqrt(dot(apart, apart)) * FRAME
+        reach = np.minimum(0.008 + 1.5 * fast, 0.05).tolist()
         tree = BVHTree.FromPolygons(x.tolist(), t.tolist())
         find = tree.find_nearest_range
         which, other = [], []
         for i, p in enumerate(x.tolist()):
-            for _place, _normal, index, _distance in find(p, reach):
+            found = find(p, reach[i])
+            if len(found) > MOST:  # crumpled up: the nearest cloth is what matters
+                found = sorted(found, key=lambda f: f[3])[:MOST]
+            for _place, _normal, index, _distance in found:
                 which.append(i)
                 other.append(index)
         if not which:

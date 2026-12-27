@@ -33,11 +33,13 @@ def paired_segments(scene):
 
 def visible_objects(scene):
     """Names of garments on screen. Hidden ones are not drawn or picked."""
+    from .. import drape
+
     layer = bpy.context.view_layer
     names = set()
     for bounds in scene.stitcher.object_boundaries:
         obj = scene.objects.get(bounds.object_name)
-        if obj is not None and obj.visible_get(view_layer=layer):
+        if obj is not None and obj.name not in drape.running and obj.visible_get(view_layer=layer):
             names.add(obj.name)
     return frozenset(names)
 

@@ -483,7 +483,8 @@ def draw_jobs(self, _context):
         row = self.layout.row(align=True)
         bar = row.row(align=True)
         bar.ui_units_x = 16
-        bar.progress(factor=job.share, text=f"{job.text} {job.share:.0%}", type="BAR")
+        endless = job.share >= 1  # nothing to count down to
+        bar.progress(factor=job.share, text=job.text if endless else f"{job.text} {job.share:.0%}", type="BAR")
         row.operator("stitcher.cancel_import", text="", icon="X").index = i
 
 

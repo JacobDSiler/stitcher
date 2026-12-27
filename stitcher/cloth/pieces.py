@@ -57,6 +57,12 @@ def loops(edges):
     return out
 
 
+def _size(f):
+    """Area of flat triangles (n, 3, 2)."""
+    u, v = f[:, 1] - f[:, 0], f[:, 2] - f[:, 0]
+    return np.abs(u[:, 0] * v[:, 1] - u[:, 1] * v[:, 0]).sum() / 2
+
+
 def _lift(points):
     return np.column_stack([points, np.zeros(len(points))])
 
@@ -75,6 +81,8 @@ def _where(points, flat, tris, tree=None):
     s = (w[:, 0] * v[:, 1] - w[:, 1] * v[:, 0]) / det
     t = (u[:, 0] * w[:, 1] - u[:, 1] * w[:, 0]) / det
     share = np.clip(np.stack([1 - s - t, s, t], 1), -1, 2)  # a little outside is fine
+    odd = np.abs(share.sum(1) - 1) > 0.5  # far off, or on a sliver
+    share[odd] = np.clip(share[odd], 0, 1) + 1e-6
     share /= share.sum(1, keepdims=True)
     return which, share, off
 
@@ -475,7 +483,7 @@ class Light:
         size = {}
         for p, (used, _shape, _local, _tree, mine) in trees.items():
             f = m.flat[m.tris[mine]]
-            size[p] = np.abs(np.cross(f[:, 1] - f[:, 0], f[:, 2] - f[:, 0])).sum() / 2
+            size[p] = _size(f)
         out = []
         for p in sorted(size, key=lambda q: (-size[q], q)):
             best = None
@@ -577,7 +585,7 @@ class Light:
             flat = self.flat[low:high]
             mine = self.tris[tri_piece == p]
             f = self.flat[mine]
-            size = np.abs(np.cross(f[:, 1] - f[:, 0], f[:, 2] - f[:, 0])).sum() / 2
+            size = _size(f)
             e = np.sort(np.concatenate([mine[:, [0, 1]], mine[:, [1, 2]], mine[:, [2, 0]]]), 1)
             e, times = np.unique(e, axis=0, return_counts=True)
             rim = np.linalg.norm(self.flat[e[times == 1, 0]] - self.flat[e[times == 1, 1]], axis=1).sum()

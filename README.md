@@ -40,6 +40,21 @@ Marvelous Designer. Patterns are at true size, with their prints, seams and notc
 
 Pattern shapes can't be edited there yet.
 
+## Simulation
+
+Press Simulate in the Stitcher tab. The garment drapes live with the fabric values from MD, on the
+avatar saved in the .zprj (loaded hidden; the eye button shows it) or on any mesh picked under Avatar.
+
+- Drag the cloth with the mouse. Space keeps the result, Esc puts the garment back.
+- Particle Distance works as in MD: a lighter copy is simulated and the full mesh follows.
+- Fabric values can be changed while it runs. Presets are typical figures, not MD's own library.
+- Seams pull shut but stay editable; Sew Garment still joins them for good.
+- For patterns made in Blender: draw flat pieces, sew them, place them round a body, Simulate.
+  Their flat shape is kept in a UV map called "Pattern". Give fixed points a vertex group called "Pin".
+
+It is a new solver and an approximation of MD's: expect small differences in folds. The avatar does not
+move while it runs, and pieces that are only threaded or buckled together come apart.
+
 ## From MD file to game asset
 
 "MD File to Game Asset" imports a .zprj or .zpac, sews it, builds a low-poly quad mesh, packs the UVs

@@ -21,7 +21,7 @@ import stitcher  # noqa: E402
 
 stitcher.register()
 
-from stitcher import detection, drawing, flat, identity, outline, picking, properties, stitching  # noqa: E402
+from stitcher import avatar, detection, drape, drawing, flat, identity, outline, picking, properties, stitching  # noqa: E402
 from stitcher.operators import edit_sewing, magic_run, toggle_point  # noqa: E402
 
 
@@ -910,6 +910,165 @@ class ExactProject(Case):
         self.assertAlmostEqual(size[0], 0.1)
         self.assertAlmostEqual(size[1], 0.05)
         self.assertEqual(self.obj.data.uv_layers.active.name, "UVMap")
+
+
+def co(obj):
+    return drape.world_points(obj)
+
+
+def cylinder(radius, low, high, sides=32):
+    turn = np.linspace(0, 2 * np.pi, sides, endpoint=False)
+    verts = [(radius * np.cos(a), radius * np.sin(a), z) for z in (low, high) for a in turn]
+    faces = [(k, (k + 1) % sides, sides + (k + 1) % sides, sides + k) for k in range(sides)]
+    faces += [tuple(range(sides, 2 * sides))]
+    mesh = bpy.data.meshes.new("Body")
+    mesh.from_pydata(verts, [], faces)
+    obj = bpy.data.objects.new("Body", mesh)
+    bpy.context.scene.collection.objects.link(obj)
+    return obj
+
+
+class Simulation(Case):
+    def settings(self, **values):
+        sim = self.scene.stitcher_sim
+        for name in ("distance", "steps", "keep_folds", "layers", "fall", "gravity", "friction"):
+            sim.property_unset(name)
+        for name, value in values.items():
+            setattr(sim, name, value)
+        self.scene.stitcher_body = None
+
+    def pin(self, obj, points):
+        group = obj.vertex_groups.new(name="Pin")
+        group.add([int(i) for i in points], 1.0, "REPLACE")
+
+    def simulate(self, obj, frames):
+        select(obj)
+        self.assertEqual(bpy.ops.stitcher.simulate("EXEC_DEFAULT", frames=frames), {"FINISHED"})
+        out = co(bpy.context.view_layer.objects.active)
+        self.assertTrue(np.isfinite(out).all())
+        return out
+
+    def test_hanging_cloth_has_its_true_length(self):
+        """A metre of cloth stretches by weight * g / (2 * stiffness)."""
+        for distance in (40, 20):
+            self.settings(distance=distance)
+            obj = grid("Sheet", 30, 30)
+            obj.rotation_euler.x = np.pi / 2
+            obj.location.z = 1.0
+            bpy.context.view_layer.update()
+            top = np.nonzero(co(obj)[:, 2] > 1.99)[0]
+            self.pin(obj, top)
+            select(obj)
+            bpy.ops.stitcher.fabric_preset(preset="Jersey Knit")
+            after = self.simulate(obj, 90)
+            values = drape.PRESETS["Jersey Knit"]
+            ideal = values["density"] * 1e3 * 9.81 / (2 * values["stretch_warp"] * 1e-3)
+            self.assertAlmostEqual(1 - after[:, 2].min(), ideal, delta=0.025)
+            self.assertLess(np.abs(after[top, 2] - 2).max(), 1e-4)
+            bpy.data.objects.remove(obj)
+
+    def test_patterns_drawn_in_blender_are_sewn_round_a_body(self):
+        self.settings(distance=25)
+        front = grid("Front", 14, 14, origin=(-0.3, 0, 0.6), size=(0.6, 0.5))
+        back = grid("Back", 14, 14, origin=(-0.3, 0, 0.6), size=(0.6, 0.5))
+        for obj, y in ((front, -0.25), (back, 0.25)):
+            for v in obj.data.vertices:
+                v.co = (v.co.x, y, 0.6 + v.co.y)
+        select(front, back)
+        bpy.ops.stitcher.detect_boundaries()
+        sides = {}
+        for seg in self.props.seam_segments:
+            points = np.array([v.world_co for v in seg.vertices])
+            if np.ptp(points[:, 0]) < 1e-6:
+                sides[(seg.object_name, points[0, 0] > 0)] = seg.segment_id
+        for right in (True, False):
+            stitching.create_pair(self.scene, [sides[("Front", right)]], [sides[("Back", right)]])
+        # Shoulders to stop it slipping: a post a little wider than the tube
+        self.scene.stitcher_body = cylinder(0.195, 0.0, 1.6)
+        before = [len(front.data.vertices), len(back.data.vertices)]
+        after = self.simulate(front, 60)
+        self.assertEqual(len(after), sum(before))  # nothing is welded: seams can still be edited
+        self.assertEqual([p.is_sewn for p in self.scene.sew_pairs], [False, False])
+        obj = bpy.context.view_layer.objects.active
+        for pair in self.scene.sew_pairs:
+            a, b = stitching.oriented_groups(self.props, pair)
+            a, b = (np.array([v.world_co for v in side[0]]) for side in (a, b))
+            self.assertLess(np.linalg.norm(a - b, axis=1).max(), 0.004)
+        self.assertGreater(np.linalg.norm(after[:, :2], axis=1).min(), 0.193)
+        self.assertGreater(np.median(after[:, 2]), 0.75)
+        self.assertEqual([layer.name for layer in obj.data.uv_layers][0], "UVMap")
+        self.assertIn(flat.PATTERN, obj.data.uv_layers)
+
+    def test_cloth_does_not_fall_through_cloth(self):
+        self.settings(distance=25)
+        lower = grid("Lower", 20, 20, origin=(-0.25, -0.25, 1.0), size=(0.5, 0.5))
+        upper = grid("Upper", 12, 12, origin=(-0.15, -0.15, 1.05), size=(0.3, 0.3))
+        select(upper, lower)
+        bpy.context.view_layer.objects.active = lower
+        bpy.ops.object.join()
+        x = co(lower)
+        rim = (np.abs(x[:, 2] - 1.0) < 1e-6) & (np.abs(x[:, :2]).max(1) > 0.249)
+        self.pin(lower, np.nonzero(rim)[0])
+        after = self.simulate(lower, 60)
+        top = x[:, 2] > 1.01
+        self.assertGreater(after[top, 2].min(), after[~top, 2].min() - 0.01)
+        self.assertGreater(after[top, 2].min(), 0.8)
+
+    def md(self, **shape):
+        path = fake_md.write_shirt(os.path.join(tempfile.mkdtemp(), "shirt.zprj"))
+        fake_md.add_avatar(path, **shape)
+        bpy.ops.stitcher.import_md("EXEC_DEFAULT", filepath=path)
+        return bpy.context.view_layer.objects.active, path
+
+    def test_avatar_is_read_from_the_project(self):
+        obj, path = self.md(radius=100.0)
+        parts = avatar.read(path)
+        self.assertEqual([p.name for p in parts], ["body"])
+        self.assertAlmostEqual(float(parts[0].verts[:, 1].max()), 1400, 2)
+        self.assertEqual(bpy.ops.stitcher.load_avatar(), {"FINISHED"})
+        body = self.scene.stitcher_body
+        self.assertTrue(body.hide_get() and body.hide_render)
+        self.assertAlmostEqual(co(body)[:, 2].max(), 1.4, 4)
+
+    def test_md_garment_stays_on_its_avatar(self):
+        self.settings(distance=25)
+        obj, _path = self.md(radius=100.0, low=-600.0)
+        before = co(obj)
+        after = self.simulate(obj, 45)  # finds the avatar by itself
+        self.assertIsNotNone(self.scene.stitcher_body)
+        self.assertLess(np.abs(np.median(after[:, 2] - before[:, 2])), 0.02)
+        self.assertGreater(np.linalg.norm(after[:, :2], axis=1).min(), 0.098)
+
+    def test_places_on_slivers_stay_finite(self):
+        from stitcher.cloth import pieces
+
+        corners = np.array([(0.0, 0.0), (1.0, 0.0), (0.5, 1e-13)])
+        points = np.array([(0.5, 0.3), (2.0, -1.0), (0.2, 0.0)])
+        _which, share, _off = pieces._where(points, corners, np.array([[0, 1, 2]]))
+        self.assertTrue(np.isfinite(share).all())
+        self.assertTrue(np.allclose(share.sum(1), 1))
+        self.assertLess(np.abs(share).max(), 5)
+
+    def test_nothing_to_hang_on_is_refused(self):
+        self.settings()
+        obj = grid("Sheet", 4, 4)
+        select(obj)
+        before = co(obj)
+        with self.assertRaises(RuntimeError):
+            bpy.ops.stitcher.simulate("EXEC_DEFAULT")
+        self.assertTrue((co(obj) == before).all())
+
+    def test_fabric_values_are_kept_as_md_text(self):
+        obj = grid("Sheet", 2, 2)
+        select(obj)
+        bpy.ops.stitcher.fabric_preset(preset="Denim")
+        material = obj.active_material
+        self.assertAlmostEqual(material.stitcher_fabric.density, 400, 3)
+        material.stitcher_fabric.density = 250
+        values = json.loads(material["md_physics"])
+        self.assertAlmostEqual(values["density"], 250e-6, 9)
+        self.assertEqual(values["preset"], "Denim")
+        self.assertAlmostEqual(drape.fabric_table(obj)[0, 6], 0.25, 6)
 
 
 class PatternSheet(Case):

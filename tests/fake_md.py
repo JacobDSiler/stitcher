@@ -271,3 +271,28 @@ def write_shirt(path):
     with zipfile.ZipFile(path, "w") as z:
         z.writestr("garment.zpac", b"MDPERSONALHEADER" + inner.getvalue())
     return path
+
+
+def avatar(radius=80.0, low=0.0, high=1400.0, sides=24, rows=20):
+    """A post for a body, in an .avt as MD writes it: pictures, then a zip."""
+    turn = np.linspace(0, 2 * np.pi, sides, endpoint=False)
+    verts = np.array([(radius * np.cos(a), y, radius * np.sin(a)) for y in np.linspace(low, high, rows) for a in turn], "<f4")
+    tris = []
+    for r in range(rows - 1):
+        for k in range(sides):
+            a, b = r * sides + k, r * sides + (k + 1) % sides
+            tris += [(a, a + sides, b), (b, a + sides, b + sides)]
+    tree = {"uiVersion": 9, "listSkinController": [{
+        "mapElement": {"qsName": b"body"},
+        "mapMesh": {"baPosition": verts.tobytes(), "baIndex": np.array(tris, "<u4").tobytes(), "bCollidable": True},
+    }]}
+    inner = io.BytesIO()
+    with zipfile.ZipFile(inner, "w") as z:
+        z.writestr("body.dan", encode(tree)[1])
+    return b" AVT        CLO " + png() + inner.getvalue()
+
+
+def add_avatar(path, **shape):
+    with zipfile.ZipFile(path, "a") as z:
+        z.writestr("body.avt", avatar(**shape))
+    return path
