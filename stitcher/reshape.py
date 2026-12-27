@@ -77,6 +77,16 @@ class Outline:
         p = self.garment.local[self.edge(i, k)]
         return float(np.linalg.norm(np.diff(p, axis=0), axis=1).sum())
 
+    def together(self, i, chosen, near):
+        """The chosen points and those within ``near`` metres along the border."""
+        out, n = set(chosen), len(self.points[i])
+        short = {k for k in range(n) if self.length(i, k) < near}
+        for _ in short:
+            for k in short:
+                if k in out or (k + 1) % n in out:
+                    out |= {k, (k + 1) % n}
+        return out if len(out) < n else set(chosen)
+
     # -- how much each place on a border follows the hand ----------------
 
     def follow_points(self, i, chosen):
@@ -464,6 +474,7 @@ def write(obj, garment, old, new, fabric):
         flat3[garment.place_of[mine], :2] += moved[mine]
         layer.data.foreach_set("vector", flat3.ravel())
     me.update()
+    flat.stamp(obj, garment)
 
 
 def prepare(obj):

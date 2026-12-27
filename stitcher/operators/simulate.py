@@ -198,7 +198,8 @@ class Session:
             return
         old, new = self.worn if self.worn is not None else self.first, self._layout(obj)
         g = self.mesh
-        first = np.unique(g.corners, return_index=True)[1]  # a corner for every place
+        first = np.zeros(len(g.owner), np.int64)  # a corner for every place
+        first[g.corners] = np.arange(len(g.corners))
         tris = first[g.tris]
         done = reshape.progress(
             tris, g.tri_owner, self.before[g.vertex[g.corners]], self.points[g.vertex[g.corners]], old, new)

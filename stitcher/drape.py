@@ -153,7 +153,7 @@ def gather(scene, obj):
     worn = reshape.get_worn(obj)
     if worn is not None:  # edited since: the cloth still has its old shape
         where, cut = where.copy(), where
-        where[g.tris.ravel()] = worn[g.tri_corner.ravel()]
+        where[g.corners] = worn
     mesh = pieces.Mesh(world_points(obj), vertex, g.owner, where, g.tris, g.tri_owner, seams, fabric, g.hidden, cut)
     mesh.corners = flat.corners_of(g)  # to read later edits
     return mesh

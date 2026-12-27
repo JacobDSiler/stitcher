@@ -38,7 +38,17 @@ Marvelous Designer. Patterns are at true size, with their prints, seams and notc
 - B, N and M start Edit, Segment and Free Sewing. Start a seam in one view and finish it in the other.
 - Arranging the sheet never changes the garment or its UVs. Ctrl+Z works as usual.
 
-Pattern shapes can't be edited there yet.
+### Changing the shape of a pattern
+
+Press Z over the 2D window (Edit Pattern) or C (Curve).
+
+- Drag a point or an edge; in Curve, drag an edge to bend it. Lengths show while you drag.
+- Hold Shift for a straight move, type digits for an exact distance in cm, Shift-click for several points.
+- "Matching Pieces" changes mirrored and identical pieces along with it, such as the other sleeve or a lining.
+- "3D Follows 2D" re-drapes the garment by itself. While Simulate runs, it follows as you drag.
+- Sewing, internal seams such as pockets, and the scale of the print are kept.
+
+Points can't be added or removed yet, and a pattern can't be cut in two or drawn from scratch there.
 
 ## Simulation
 

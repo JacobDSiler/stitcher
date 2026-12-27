@@ -3,7 +3,7 @@
 import bpy
 import numpy as np
 
-from .. import flat
+from .. import drape, flat
 from . import PLAIN_COLOR, SEAM_COLORS, paired_segments, version
 from . import sew_indicators
 from .sew_indicators import GUIDE, HOVER, NEON, SECOND
@@ -381,7 +381,7 @@ def _draw_chosen():
 
     scene = bpy.context.scene
     garments = flat.sheet(scene)
-    key = (frozenset(flat.selected), tuple(id(g) for g in garments.values()))
+    key = (frozenset(flat.selected), version(), tuple(id(g) for g in garments.values()))
     shader = gpu.shader.from_builtin("UNIFORM_COLOR")
     if _highlight["key"] != key:
         batches = []
@@ -405,12 +405,12 @@ def _draw_chosen():
     gpu.state.depth_test_set("LESS_EQUAL")
     for name, batch in _highlight["batch"]:
         obj = scene.objects.get(name)
-        if obj is None:
+        if obj is None or name in drape.running:  # it is moving away from under it
             continue
         with gpu.matrix.push_pop():
             gpu.matrix.multiply_matrix(obj.matrix_world)
             shader.bind()
-            shader.uniform_float("color", (*SELECTED, 0.35))
+            shader.uniform_float("color", (*SELECTED, 0.12 if tool else 0.35))
             batch.draw(shader)
     gpu.state.depth_test_set("NONE")
     gpu.state.blend_set("NONE")

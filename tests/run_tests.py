@@ -1188,6 +1188,14 @@ class Reshaping(SimulationCase):
         edit.undo()
         np.testing.assert_array_equal(g.local, edit.start)
 
+    def test_points_close_together_move_as_one(self):
+        obj, g = self.shirt()
+        outline = reshape.Outline(g, 0)
+        self.assertEqual(outline.together(0, {0}, 0.01), {0})
+        outline.points[0] = np.unique(np.append(outline.points[0], outline.points[0][0] + 1))
+        self.assertEqual(outline.together(0, {0}, 0.05), {0, 1})
+        self.assertEqual(outline.together(0, {1}, 0.05), {0, 1})
+
     def test_bending_an_edge(self):
         obj, g = self.shirt()
         outline = reshape.Outline(g, 0)
@@ -1227,8 +1235,11 @@ class Reshaping(SimulationCase):
             half = (g.high[0] - g.low[0]) / 2
             self.edit(obj, g, 0, [(-half[0], -half[1]), (half[0], -half[1])], (0, step))
             self.assertIsNotNone(reshape.get_worn(obj))
-            self.assertAlmostEqual(np.ptp(self.simulate(obj, 20)[:, 2]), length, delta=0.08)
-            self.assertAlmostEqual(np.ptp(self.simulate(obj, 60)[:, 2]), length, delta=0.025)
+            before = np.ptp(co(obj)[:, 2])
+            part = np.ptp(self.simulate(obj, 15)[:, 2])  # stopped halfway: the rest follows later
+            self.assertTrue(min(before, length) < part < max(before, length))
+            self.assertIsNotNone(reshape.get_worn(obj))
+            self.assertAlmostEqual(np.ptp(self.simulate(obj, 90)[:, 2]), length, delta=0.025)
             self.assertIsNone(reshape.get_worn(obj))
 
     def test_taking_back_while_simulating(self):

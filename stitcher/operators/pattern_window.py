@@ -339,10 +339,10 @@ class STITCHER_PT_sheet(bpy.types.Panel):
 def _header(self, context):
     if context.mode == "OBJECT" and flat.is_window(context.area):
         row = self.layout.row(align=True)
-        row.operator("stitcher.edit_pattern", text="Edit Pattern").mode = "POINTS"
+        row.operator("stitcher.edit_pattern", text="Pattern").mode = "POINTS"
         row.operator("stitcher.edit_pattern", text="Curve").mode = "CURVE"
         row = self.layout.row(align=True)
-        row.operator("stitcher.edit_sewing", text="Edit Sewing")
+        row.operator("stitcher.edit_sewing", text="Sewing")
         row.operator("stitcher.sew_segments", text="Segment")
         row.operator("stitcher.free_sewing", text="Free")
 
@@ -356,7 +356,7 @@ _keys = []
 
 def register():
     safe_register_classes(classes)
-    bpy.types.IMAGE_HT_header.append(_header)
+    bpy.types.IMAGE_HT_header.prepend(_header)
     config = bpy.context.window_manager.keyconfigs.addon
     if config is None:
         return

@@ -53,7 +53,7 @@ The garment follows. Shift picks several points, digits set an exact distance"""
     def invoke(self, context, _event):
         self.outlines, self.chosen = {}, None  # chosen: (garment name, pattern, border, {points})
         self.hover = self.drag = self.edit = None
-        self.typed, self.last = None, None
+        self.typed, self.last, self.several = None, None, False
         for obj in [context.scene.objects[n] for n in flat.sheet()]:
             try:
                 reshape.prepare(obj)
@@ -265,13 +265,12 @@ The garment follows. Shift picks several points, digits set an exact distance"""
         here = (g.name, outline.pattern, i)
         if self.mode == "CURVE":
             chosen = {k}
-        elif self.chosen and self.chosen[:3] == here:
-            if event.shift:
-                chosen = self.chosen[3] ^ picked if kind == "point" else self.chosen[3] | picked
-            else:
-                chosen = self.chosen[3] if picked <= self.chosen[3] else picked
+        elif self.chosen and self.chosen[:3] == here and event.shift:
+            chosen, self.several = self.chosen[3] ^ picked if kind == "point" else self.chosen[3] | picked, True
+        elif self.chosen and self.chosen[:3] == here and self.several and picked <= self.chosen[3]:
+            chosen = self.chosen[3]  # a group picked with Shift moves together
         else:
-            chosen = picked
+            chosen, self.several = picked, False
         if (g.name, outline.pattern) not in flat.selected:
             _choose(context, g.name, outline.pattern, False)
         self.chosen = (*here, set(chosen)) if self.mode == "POINTS" else None
@@ -286,6 +285,13 @@ The garment follows. Shift picks several points, digits set an exact distance"""
         if self.mode == "CURVE":
             value = outline.follow_curve(i, next(iter(chosen)), self.share)
         else:
+            # Points that look like one on screen move as one. Zoom in to part them
+            x0, _y = self.region.view2d.region_to_view(0, 0)
+            x1, _y = self.region.view2d.region_to_view(REACH * 1.3, 0)
+            chosen = outline.together(i, chosen, (x1 - x0) * g.unit)
+            self.drag = (g, outline, i, chosen, _axis)
+            if self.chosen:
+                self.chosen = (*self.chosen[:3], chosen)
             value = outline.follow_points(i, chosen)
         self.edit = reshape.Edit(
             context.scene.objects[g.name], g, outline, i, value, context.scene.stitcher.match_pieces)

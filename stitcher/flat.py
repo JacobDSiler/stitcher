@@ -7,11 +7,13 @@ changes the mesh, its UVs or its fabric.
 """
 
 import math
+import time
 
 import bpy
 import numpy as np
 
 PLACE = "stitcher_pattern_places"  # per pattern: x, y in metres, angle
+STAMP = "stitcher_cut"  # another number after every change of shape
 PATTERN = "Pattern"  # UV map with the flat shape of patterns drawn in Blender, metres
 GAP = 0.1  # between garments on the sheet, metres
 
@@ -56,9 +58,7 @@ def layer_name(obj):
 
 def corners_of(garment):
     """Place index of every mesh corner."""
-    out = np.zeros(int(garment.tri_corner.max()) + 1, np.int64)
-    out[garment.tri_corner.ravel()] = garment.tris.ravel()
-    return out
+    return garment.corners
 
 
 def _get(collection, name, count, width=1, kind=np.int32):
@@ -125,6 +125,7 @@ class FlatGarment:
         self.centre = (low + high) / 2
         self.local = local - self.centre[owner]
         self.owner = owner
+        self.corners = np.asarray(corner_place, np.int64)
         self.tris = corner_place[tris]
         self.tri_corner = tris
         self.tri_owner = face[_get(me.loop_triangles, "polygon_index", len(tris))]
@@ -296,6 +297,18 @@ def touch():
     drawing.redraw()
 
 
+def _key(obj):
+    """Changes when the mesh is another one, or was reshaped by someone else."""
+    me = obj.data
+    return me.as_pointer(), len(me.vertices), len(me.polygons), len(me.edges), obj.get(STAMP, 0)
+
+
+def stamp(obj, garment):
+    """The garment on the sheet was reshaped and written to its mesh."""
+    obj[STAMP] = time.time_ns() % 1_000_000_007
+    _garments[obj.name] = (_key(obj), garment)
+
+
 def sheet(scene=None):
     """{object name: FlatGarment} for the garments on screen, laid side by side."""
     scene = scene or bpy.context.scene
@@ -304,8 +317,7 @@ def sheet(scene=None):
     for obj in scene.objects:
         if not is_garment(obj) or not obj.visible_get(view_layer=layer) or obj.mode != "OBJECT":
             continue
-        me = obj.data
-        key = (me.as_pointer(), len(me.vertices), len(me.polygons), len(me.edges))
+        key = _key(obj)
         kept = _garments.get(obj.name)
         if kept is None or kept[0] != key:
             kept = (key, FlatGarment(obj))

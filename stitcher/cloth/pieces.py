@@ -409,7 +409,9 @@ def _frames(x, flat, tris, count):
     n /= np.maximum(np.sqrt(dot(n, n)), 1e-15)[:, None]
     weft -= n * dot(weft, n)[:, None]
     weft /= np.maximum(np.sqrt(dot(weft, weft)), 1e-15)[:, None]
-    return np.stack([weft, np.cross(n, weft), n], 1)  # rows are the axes
+    out = np.stack([weft, np.cross(n, weft), n], 1)  # rows are the axes
+    out[np.abs(np.linalg.det(out) - 1) > 0.5] = np.eye(3)  # a sliver, facing nowhere
+    return out
 
 
 class Light:
