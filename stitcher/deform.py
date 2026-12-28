@@ -212,7 +212,10 @@ def fit_humanoid_body(V, G=None):
         sh = np.array([sgn * sh_x, cy, z_sh])
         # arm direction: from the shoulder to the centroid of the outer arm (hand and forearm)
         sel = sgn * V[:, 0] > 0.30 * H
-        if sel.sum() > 20:
+        if sel.sum() <= 20:  # arms held close to the body: whatever is furthest out
+            high = V[:, 2] > z0 + 0.33 * H
+            sel = high & (sgn * V[:, 0] >= np.percentile(sgn * V[high, 0], 98))
+        if sel.sum() > 3:
             c = V[sel].mean(0)
             d = np.array([c[0] - sh[0], 0.0, c[2] - sh[2]])
         else:

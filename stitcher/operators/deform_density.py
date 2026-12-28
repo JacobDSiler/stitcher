@@ -146,9 +146,29 @@ def _read_group(src, name):
     return w
 
 
+def write_need(src, need, blend=8, sensitivity=0.5, weight=1.0, combine="MAX"):
+    """Turn a deformation map into the Density group that Retopo reads. Returns the 0..1 map."""
+    from .retopo_native import write_density_group
+
+    me = src.data
+    need = _smooth(me, need, blend)
+    lo, hi = np.percentile(need, 40), np.percentile(need, 98)
+    thr = 1.0 - sensitivity
+    nrm = np.clip((need - lo) / max(hi - lo, 1e-9), 0.0, 1.0)
+    nrm = np.clip((nrm - 0.5 * thr) / max(1.0 - 0.5 * thr, 1e-6), 0.0, 1.0)
+    nrm = _weld_average(me, nrm) * weight
+    # keep the raw map on the mesh so it can be inspected (Spreadsheet / attribute view)
+    att = me.attributes.get("deform_need")
+    if att is None:
+        att = me.attributes.new("deform_need", "FLOAT", "POINT")
+    att.data.foreach_set("value", nrm.astype(np.float32))
+    write_density_group(src, np.maximum(nrm, _read_group(src, "Density")) if combine == "MAX" else nrm)
+    return nrm
+
+
 class STITCHER_OT_retopo_deform_density(bpy.types.Operator):
-    """Plan retopology around character animation: skin the garment to a skeleton fitted to the
-    avatar, run a pose library and put more quads where the cloth bends and stretches"""
+    """A quick estimate of Simulate Poses, without simulating: bend the garment with the avatar as if it
+were skin, and put more quads where that bends and stretches it"""
 
     bl_idname = "stitcher.retopo_deform_density"
     bl_label = "Deformation Density"
@@ -195,23 +215,7 @@ class STITCHER_OT_retopo_deform_density(bpy.types.Operator):
             need, info = compute_deform_need(src, body, FRONTS[self.front], self.proxy_faces)
         finally:
             wm.progress_end()
-        me = src.data
-        need = _smooth(me, need, self.blend)
-        lo, hi = np.percentile(need, 40), np.percentile(need, 98)
-        thr = 1.0 - self.sensitivity
-        nrm = np.clip((need - lo) / max(hi - lo, 1e-9), 0.0, 1.0)
-        nrm = np.clip((nrm - 0.5 * thr) / max(1.0 - 0.5 * thr, 1e-6), 0.0, 1.0)
-        nrm = _weld_average(me, nrm) * self.weight
-        # keep the raw map on the mesh so it can be inspected (Spreadsheet / attribute view)
-        att = me.attributes.get("deform_need")
-        if att is None:
-            att = me.attributes.new("deform_need", "FLOAT", "POINT")
-        att.data.foreach_set("value", nrm.astype(np.float32))
-        w = nrm
-        if self.combine == "MAX":
-            w = np.maximum(nrm, _read_group(src, "Density"))
-        from .retopo_native import write_density_group
-        write_density_group(src, w)
+        nrm = write_need(src, need, self.blend, self.sensitivity, self.weight, self.combine)
         self.report({"INFO"}, f"Deformation Density: {int((nrm > 0.5).sum())} of {len(nrm)} vertices flagged "
                     f"({info['poses']} poses, avatar height {info['height']:.2f}) — run Retopo")
         return {"FINISHED"}

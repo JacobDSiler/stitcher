@@ -1211,6 +1211,80 @@ class Simulation(SimulationCase):
         out = light.dress(x)
         self.assertGreater((out[n:, 2] > out[:n, 2].max() + 1e-4).mean(), 0.05)
 
+    def test_poses_plan_the_retopo(self):
+        """The garment is simulated on a moving mannequin, then put back; joints get density."""
+        self.settings(distance=20)
+        obj, path = self.md(radius=100.0, low=-600.0)
+        from stitcher.cloth import poses
+
+        select(obj)
+        with self.assertRaises(RuntimeError):  # nothing to move yet
+            bpy.ops.stitcher.simulate_poses("EXEC_DEFAULT")
+        self.assertEqual(bpy.ops.stitcher.add_mannequin(figure="WOMAN", fit=False), {"FINISHED"})
+        body = self.scene.stitcher_body
+        before, stood = co(obj), co(body)
+        kept, poses.POSES = poses.POSES, tuple(p for p in poses.POSES if p["name"] in ("Bend forward", "Twist"))
+        try:
+            self.assertEqual(bpy.ops.stitcher.simulate_poses("EXEC_DEFAULT"), {"FINISHED"})
+        finally:
+            poses.POSES = kept
+        self.assertLess(np.abs(co(obj) - before).max(), 1e-5)
+        self.assertLess(np.abs(co(body) - stood).max(), 1e-5)
+        self.assertFalse(drape.running)
+        self.assertEqual(self.scene.stitcher_sim.distance, 20)
+
+    def test_density_leaves_seams_closed(self):
+        """Refined or not, a retopo has the same open edges; awkward outlines refine too."""
+        import bmesh
+        from stitcher.operators import retopo_native
+
+        square = np.array([(x, 0.0) for x in np.arange(0, 1, 0.1)] + [(1.0, y) for y in np.arange(0, 1, 0.1)]
+                          + [(1 - x, 1.0) for x in np.arange(0, 1, 0.1)] + [(0.0, 1 - y) for y in np.arange(0, 1, 0.1)])
+        even, _faces = retopo_native._fill_outline(square, 0.1)
+        points, faces = retopo_native._fill_outline(square, 0.1, lambda q: (q[:, 0] > 0.5).astype(int), 1)
+        np.testing.assert_allclose(points[:len(square)], square, atol=1e-9)
+        left = points[len(square):, 0] < 0.45
+        self.assertGreater((~left).sum(), 2.5 * left.sum())
+        self.assertGreater(len(points), len(even))
+        area = sum(abs(sum(points[f[i]][0] * points[f[i - 1]][1] - points[f[i - 1]][0] * points[f[i]][1]
+                           for i in range(len(f)))) / 2 for f in faces)
+        self.assertAlmostEqual(area, 1, 6)
+
+        def outline(density):
+            obj, _path = self.md()
+            if density:
+                x = co(obj)
+                retopo_native.write_density_group(obj, (x[:, 0] > np.median(x[:, 0])).astype(float))
+            select(obj)
+            bpy.ops.stitcher.retopo_native("EXEC_DEFAULT", edge_length=0.03, density_boost=3)
+            bm = bmesh.new()
+            bm.from_mesh(bpy.context.view_layer.objects.active.data)
+            return len(bm.faces), sum(e.calc_length() for e in bm.edges if e.is_boundary)
+
+        plain, dense = outline(False), outline(True)
+        self.assertGreater(dense[0], plain[0] * 1.2)
+        self.assertAlmostEqual(dense[1], plain[1], delta=0.03 * plain[1])
+
+    def test_skeleton_poses(self):
+        from stitcher import deform, mannequin
+        from stitcher.cloth import poses
+
+        body = mannequin.make(mannequin.WOMAN)
+        bones = mannequin.skeleton(body)
+        up = next(p for p in poses.POSES if p["name"] == "Arms up")
+        change = poses.matrices(bones, up)
+        for side in "LR":
+            k = bones.index(f"hand.{side}")
+            hand = change[k][:3, :3] @ bones.tail[k] + change[k][:3, 3]
+            self.assertGreater(hand[2], 1.72)
+            self.assertGreater(hand[0] * (1 if side == "L" else -1), 0.15)
+        self.assertTrue(np.allclose(poses.matrices(bones, up, 0), np.eye(4)))
+        skin, _quads = mannequin.surface(mannequin.make(mannequin.replace(mannequin.WOMAN, arm_angle=25)), 0.015)
+        found = deform.fit_humanoid_body(skin)  # any other avatar, with its arms held low
+        k = found.index("upperarm.L")
+        way = found.tail[k] - found.head[k]
+        self.assertAlmostEqual(np.degrees(np.arctan2(way[0], -way[2])), 25, delta=8)
+
     def test_places_on_slivers_stay_finite(self):
         from stitcher.cloth import pieces
 

@@ -129,9 +129,10 @@ class STITCHER_PT_retopo(bpy.types.Panel):
             row = layout.row(align=True)
             row.operator("stitcher.retopo_density_group", text="Paint Density", icon="BRUSH_DATA")
             row.operator("stitcher.retopo_auto_density", text="Auto Density", icon="LIGHT_AREA")
+            layout.prop(scene, "stitcher_body", text="Avatar")
             row = layout.row(align=True)
-            row.prop(scene, "stitcher_body", text="Avatar")
-            row.operator("stitcher.retopo_deform_density", text="Deformation", icon="ARMATURE_DATA")
+            row.operator("stitcher.simulate_poses", text="Simulate Poses", icon="ARMATURE_DATA")
+            row.operator("stitcher.retopo_deform_density", text="Quick Estimate")
             return
         col.operator("stitcher.make_game_ready", text="Make Game-Ready", icon="CHECKMARK")
         row = layout.row(align=True)

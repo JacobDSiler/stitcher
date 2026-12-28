@@ -289,7 +289,7 @@ on itself. Drag the cloth with the mouse. Space or this button keeps the result,
         obj = context.active_object
         if cls.active is not None:
             return True
-        return (context.mode == "OBJECT" and obj is not None and obj.type == "MESH"
+        return (context.mode == "OBJECT" and obj is not None and obj.type == "MESH" and not drape.running
                 and "stitcher_source" not in obj and drape.BODY not in obj)
 
     def execute(self, context):

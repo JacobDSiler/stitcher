@@ -1,5 +1,7 @@
 """Add a mannequin for the garment to hang on, sized by a tape or to the garment."""
 
+from dataclasses import asdict
+
 import bpy
 import numpy as np
 from bpy.props import BoolProperty, EnumProperty, FloatProperty
@@ -10,6 +12,7 @@ from ..reg import safe_register_classes, safe_unregister_classes
 from .simulate import MADE_FOR, STITCHER_OT_simulate
 
 MANNEQUIN = "stitcher_mannequin"  # on the object: "WOMAN" or "MAN"
+MEASURES = "stitcher_measures"  # on the object: what it was made from
 
 # Name, label, least, most, what it says
 _LENGTHS = (
@@ -41,6 +44,15 @@ def _prop(name, label, low, high, text, angle):
                              max=np.radians(high), subtype="ANGLE", options={"SKIP_SAVE"})
     return FloatProperty(name=label, description=text, default=value, min=low, max=high, step=1, precision=3,
                          subtype="DISTANCE", options={"SKIP_SAVE"})
+
+
+def skeleton_of(obj):
+    """The joints of a mannequin of ours, in its own space, or None for any other body."""
+    if obj is None or MEASURES not in obj:
+        return None
+    kept = obj[MEASURES].to_dict()
+    back, girth = kept.pop("back"), kept.pop("girth")
+    return mannequin.skeleton(mannequin.Body(mannequin.Measures(**kept), girth), back)
 
 
 def garment_of(context):
@@ -117,6 +129,7 @@ Pressing again replaces it. Its measurements can be changed in the panel at the 
         mesh = drape.body_mesh("Mannequin", points + (0, self.back, 0), quads)
         self._place(context, mesh, garment if fitted else None, stand)
         m = body.measures
+        context.scene.stitcher_body[MEASURES] = {**asdict(m), "back": self.back, "girth": list(body.girth)}
         self.report({"INFO"}, f"Mannequin {m.height * 100:.0f} cm tall, {m.bust * 100:.0f} / {m.waist * 100:.0f} / "
                               f"{m.hip * 100:.0f} cm" + (", fitted to the garment" if fitted else ""))
         return {"FINISHED"}

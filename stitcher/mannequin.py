@@ -177,16 +177,30 @@ class Body:
         d = _melt(d, _ellipsoid(side, (0.36 * r[1, 1], 0.60 * r[1, 2], hip + 0.004 * H), seat), 0.08)
         return d
 
-    def leg(self, p):
+    def leg_joints(self):
         m, H = self.measures, self.measures.height
+        low = 0.045 * H
+        hip = np.array([max(0.50 * self.rings[1, 1], 0.92 * self.leg_r), 0.006, m.inseam + 0.015 * H])
+        ahead = np.tan(np.radians(m.leg_forward)) * (hip[2] - low)
+        ankle = np.array([hip[0] + np.tan(np.radians(m.leg_angle)) * (hip[2] - low), 0.022 - ahead, low])
+        return hip, hip + (ankle - hip) * 0.475 + (0, -0.010, 0), ankle, ahead
+
+    def arm_joints(self):
+        """Elbow, wrist, and which way the forearm points."""
+        m, way = self.measures, self.arm_way
+        elbow = self.joint + way * m.arm * 0.53
+        ahead = np.array([0.0, -1.0, 0.0])
+        ahead = ahead - way * (ahead @ way)
+        ahead /= np.linalg.norm(ahead)
+        turn = np.radians(m.elbow)
+        bend = way * np.cos(turn) + ahead * np.sin(turn)
+        return elbow, elbow + bend * m.arm * 0.47, bend
+
+    def leg(self, p):
+        H = self.measures.height
         side = np.stack([np.abs(p[..., 0]), p[..., 1], p[..., 2]], -1)
         r = self.leg_r
-        lean = np.radians(m.leg_angle)
-        ankle_z = 0.045 * H
-        hip = np.array([max(0.50 * self.rings[1, 1], 0.92 * r), 0.006, m.inseam + 0.015 * H])
-        ahead = np.tan(np.radians(m.leg_forward)) * (hip[2] - ankle_z)
-        ankle = np.array([hip[0] + np.tan(lean) * (hip[2] - ankle_z), 0.022 - ahead, ankle_z])
-        knee = hip + (ankle - hip) * 0.475 + (0, -0.010, 0)
+        hip, knee, ankle, ahead = self.leg_joints()
         d = _limb(side, hip, knee, (0, 0.12, 0.45, 0.85, 1), (r * 0.98, r, r * 0.87, r * 0.69, r * 0.65))
         shin = _limb(side, knee, ankle, (0, 0.10, 0.30, 0.55, 0.85, 1),
                      (r * 0.65, r * 0.62, r * 0.63, r * 0.54, r * 0.41, r * 0.41))
@@ -203,16 +217,10 @@ class Body:
         return -_melt(-d, p[..., 2], 0.008)  # flat on the floor
 
     def arm(self, p):
-        m, H = self.measures, self.measures.height
+        H = self.measures.height
         side = np.stack([np.abs(p[..., 0]), p[..., 1], p[..., 2]], -1)
-        r, way, start = self.arm_r, self.arm_way, self.joint
-        elbow = start + way * m.arm * 0.53
-        ahead = np.array([0.0, -1.0, 0.0])
-        ahead = ahead - way * (ahead @ way)
-        ahead /= np.linalg.norm(ahead)
-        turn = np.radians(m.elbow)
-        bend = way * np.cos(turn) + ahead * np.sin(turn)
-        wrist = elbow + bend * m.arm * 0.47
+        r, start = self.arm_r, self.joint
+        elbow, wrist, bend = self.arm_joints()
         d = _limb(side, start, elbow, (0, 0.18, 0.45, 0.8, 1), (r * 1.10, r * 1.10, r, r * 0.87, r * 0.84))
         fore = _limb(side, elbow, wrist, (0, 0.22, 0.6, 0.92, 1), (r * 0.84, r * 0.87, r * 0.70, r * 0.54, r * 0.53))
         d = np.minimum(d, fore)
@@ -266,6 +274,33 @@ class Body:
         points = way[:, :2] * far[:, None]
         reach = (points @ way[:, :2].T).max(0)  # the girth of the hull is the mean of its widths
         return float(reach.mean() * 2 * np.pi)
+
+
+def skeleton(body, back=0.0):
+    """The joints of a mannequin that stands ``back`` from the middle."""
+    from .deform import HUMANOID_BONES, Skeleton
+
+    H, top = body.measures.height, body.top
+    hip, knee, ankle, ahead = body.leg_joints()
+    elbow, wrist, way = body.arm_joints()
+    low, high = hip[2] + 0.01 * H, top - 0.012 * H
+    middle = dict(hip_c=low, spine1=low + (high - low) * 0.28, spine2=low + (high - low) * 0.60, chest=high,
+                  neck_base=top + 0.03 * H, head_base=0.872 * H, head_top=H)
+    soft = 0.015 * H
+    bones = [(name, parent, (0, 0.012 + back, middle[a]), (0, 0.012 + back, middle[b]), 0,
+              soft * (1.6 if name in ("spine1", "spine2", "chest") else 1.0)) for name, parent, a, b in HUMANOID_BONES]
+    for side, sign in (("L", 1), ("R", -1)):
+        def at(p):
+            return sign * p[0], p[1] + back, p[2]
+
+        toe = ankle + (0, -0.09 * H, -0.03 * H)
+        for name, parent, a, b, width in (
+                ("upperarm", "chest", body.joint, elbow, 1.8), ("forearm", "upperarm", elbow, wrist, 1.0),
+                ("hand", "forearm", wrist, wrist + way * 0.09 * H, 1.0), ("thigh", "pelvis", hip, knee, 2.0),
+                ("shin", "thigh", knee, ankle, 1.4), ("foot", "shin", ankle, toe, 1.0)):
+            above = parent if parent in ("chest", "pelvis") else f"{parent}.{side}"
+            bones.append((f"{name}.{side}", above, at(a), at(b), sign, soft * width))
+    return Skeleton(bones, H)
 
 
 def make(measures):

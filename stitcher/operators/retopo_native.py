@@ -294,13 +294,16 @@ def _relax_grid(gfl, iters, square=0.6):
     return g
 
 
-def _fill_outline(border, spacing):
+def _fill_outline(border, spacing, level=None, deepest=0):
     """Even, mostly quad mesh inside any flat outline.
 
     For patterns no regular grid fits: crescents, long tapers, L shapes. A
     square grid, turned to follow the outline, fills the middle and triangles
     join it to the border. Returns (points, faces); the border points come
-    first and are never moved, so seams still match."""
+    first and are never moved, so seams still match.
+
+    ``level`` says for points how many times the spacing is to be halved there,
+    ``deepest`` times at most."""
     import numpy as np
     from mathutils.geometry import delaunay_2d_cdt
 
@@ -316,9 +319,19 @@ def _fill_outline(border, spacing):
     low, high = Q.min(0), Q.max(0)
     counts = np.maximum(np.round((high - low) / spacing).astype(int), 1)
     pitch = (high - low) / counts
-    gx = low[0] + np.arange(1, counts[0]) * pitch[0]
-    gy = low[1] + np.arange(1, counts[1]) * pitch[1]
-    grid = np.stack(np.meshgrid(gx, gy, indexing="ij"), -1).reshape(-1, 2)
+    fine = 2 ** deepest
+    ij = np.stack(np.meshgrid(*(np.arange(1, c * fine) for c in counts), indexing="ij"), -1).reshape(-1, 2)
+    grid = low + ij * pitch / fine
+    room = np.full(len(grid), float(spacing))
+    if deepest and len(grid):
+        # A finer grid is every other line of the next: where little is asked for,
+        # only the lines they have in common are used
+        wanted = np.clip(level(grid @ R), 0, deepest)
+        first = np.full(len(grid), deepest)
+        for k in range(deepest - 1, -1, -1):
+            first[(ij % 2 ** (deepest - k) == 0).all(1)] = k
+        use = wanted >= first
+        grid, room = grid[use], spacing / 2.0 ** wanted[use]
     A, B = Q, np.roll(Q, -1, axis=0)
     keep = np.zeros(len(grid), bool)
     for at in range(0, len(grid), 4096):
@@ -329,7 +342,7 @@ def _fill_outline(border, spacing):
         up = (A[:, 1] <= g[..., 1]) != (B[:, 1] <= g[..., 1])
         x = A[:, 0] + (g[..., 1] - A[:, 1]) * d[:, 0] / np.where(d[:, 1] == 0, 1e-20, d[:, 1])
         inside = ((up & (g[..., 0] < x)).sum(1) % 2) == 1
-        keep[at:at + 4096] = inside & (near > 0.55 * spacing)
+        keep[at:at + 4096] = inside & (near > 0.55 * room[at:at + 4096])
     points = np.concatenate([Q, grid[keep]])
     out, _edges, tris, origin, _e, _f = delaunay_2d_cdt(
         points.tolist(), [(i, (i + 1) % m) for i in range(m)], [list(range(m))], 1, 1e-7)
@@ -499,7 +512,7 @@ def build_retopo(A, density=None, edge_length=0.04, corner_angle=40.0, relax=12,
             adaptive, vcell, vmult = True, vmult, None
     base_len = edge_length * (2.0 if adaptive else 1.0)
     LF = 2 ** (maxlevel + 1)
-    pdata, seg_poly = {}, {}
+    pdata, seg_poly, outlines = {}, {}, {}
 
     # flat-CCW triangle set per pattern (+ whether the original was CW)
     fp = pid[F0[:, 0]]
@@ -720,8 +733,8 @@ def build_retopo(A, density=None, edge_length=0.04, corner_angle=40.0, relax=12,
                 nseg = int(cnt[kid[sg["key"]]])
                 vs_c = vs[::-1] if sg["rev"] else vs
                 ids_c, _pts, sfrac = canon_points(sg["key"], vs_c)
-                fpoly[sg["key"]] = L[vs_c]
-                for q_ in range(nseg):
+                for q_ in range(nseg):  # by place: a sleeve is sewn to itself, one seam with two outlines
+                    fpoly[(si, len(sedge_p[si]))] = L[vs_c]
                     sedge_p[si].append((sg["key"], (nseg - 1 - q_) if sg["rev"] else q_,
                                         sg["rev"], key_inst.get(sg["key"], 0) > 1))
                 # flat points along this pattern's own polyline (canonical dir)
@@ -796,6 +809,10 @@ def build_retopo(A, density=None, edge_length=0.04, corner_angle=40.0, relax=12,
                     uv = [(t, 0.0), (1.0, t), (1.0 - t, 1.0), (0.0, 1.0 - t)][si]
                     loop_local.append(loc[int(v)])
                     bnd_uv.append(uv)
+        if not as_grid and adaptive:  # once the levels along its seams are settled
+            outlines[p] = dict(ids=side_ids, flat=side_flat, sedge=sedge_p, fpoly=fpoly, Lloc=Lloc, Ploc=Ploc,
+                               tl=tl, verts_p=verts_p)
+            continue
         if not as_grid:
             ring = np.concatenate([i[:-1] for i in side_ids]).tolist()
             pts, made = _fill_outline(np.concatenate([f[:-1] for f in side_flat]), base_len)
@@ -863,9 +880,9 @@ def build_retopo(A, density=None, edge_length=0.04, corner_angle=40.0, relax=12,
                 face_uv.append([gfl[a, b] for a, b in q])
                 face_pat.append(p)
 
-    if adaptive and pdata:
+    if adaptive and (pdata or outlines):
         _emit_adaptive(np, pdata, vcell, maxlevel, LF, cnt, kid, seg_poly, new_vertex, gpos,
-                       flat_cw, faces, face_pat, face_uv, seam_edges)
+                       flat_cw, faces, face_pat, face_uv, seam_edges, outlines, edge_length)
 
     return dict(
         verts=np.array(gpos), faces=faces, face_pat=np.array(face_pat, np.int32),
@@ -876,7 +893,7 @@ def build_retopo(A, density=None, edge_length=0.04, corner_angle=40.0, relax=12,
 
 
 def _emit_adaptive(np, pdata, vcell, maxlevel, LF, cnt, kid, seg_poly, new_vertex, gpos,
-                   flat_cw, faces, face_pat, face_uv, seam_edges):
+                   flat_cw, faces, face_pat, face_uv, seam_edges, outlines, edge_length):
     """Per-cell refinement levels, 2:1 balanced and matched across seams, then an
     all-quad split of the resulting quadtree leaves (hanging nodes -> 3/5 poles)."""
     # --- desired level per base cell from the density field -----------------
@@ -907,8 +924,26 @@ def _emit_adaptive(np, pdata, vcell, maxlevel, LF, cnt, kid, seg_poly, new_verte
     def bcell(si, e, nu, nv):
         return ((e, 0), (nu - 1, e), (nu - 1 - e, nv - 1), (0, nv - 1 - e))[si]
 
+    def level_at(d, points):
+        """How many halvings the density asks for at flat points of a pattern."""
+        ti_, bc_ = _locate_flat(d["Lloc"], d["tl"], points)
+        vm = np.concatenate([vcell[d["verts_p"]], np.ones(len(d["Lloc"]) - len(d["verts_p"]))])
+        m = np.ones(len(ti_))
+        g = ti_ >= 0
+        if g.any():
+            m[g] = (vm[d["tl"][ti_[g]]] * bc_[g]).sum(1)
+        for k in np.nonzero(~g)[0]:  # on the very edge
+            m[k] = vm[int(np.argmin(((d["Lloc"] - points[k]) ** 2).sum(1)))]
+        return np.clip(np.floor(np.log2(np.maximum(m, 1e-6)) + 0.5), 0, maxlevel).astype(int)
+
     # --- agree on border edge levels across seams ---------------------------
     E = {}
+    for d in outlines.values():
+        for si in range(4):
+            fl = d["flat"][si]
+            want = level_at(d, (fl[1:] + fl[:-1]) / 2)
+            for e, (key, j, _rev, _sh) in enumerate(d["sedge"][si]):
+                E[(key, j)] = max(int(want[e]), E.get((key, j), 0))
     for _ in range(200):
         changed = False
         for p, d in pdata.items():
@@ -1056,13 +1091,13 @@ def _emit_adaptive(np, pdata, vcell, maxlevel, LF, cnt, kid, seg_poly, new_verte
                 key, j, rev, _sh = sedge[si][e]
                 fn_ = (LF - t) if rev else t
                 idmap[(I, J)] = border_vertex(key, j, fn_)
-                if key in d["fpoly"]:
+                if (si, e) in d["fpoly"]:
                     cum_ = seg_cum[key]
                     s_ = cum_[-1] * (j + fn_ / LF) / int(cnt[kid[key]])
                     q_ = int(np.clip(np.searchsorted(cum_, s_, side="right") - 1, 0, len(cum_) - 2))
                     den_ = cum_[q_ + 1] - cum_[q_]
                     f_ = (s_ - cum_[q_]) / den_ if den_ > 0 else 0.0
-                    fp_ = d["fpoly"][key]
+                    fp_ = d["fpoly"][(si, e)]
                     bflat[k] = fp_[q_] * (1 - f_) + fp_[q_ + 1] * f_
             else:
                 interior.append(k)
@@ -1089,6 +1124,40 @@ def _emit_adaptive(np, pdata, vcell, maxlevel, LF, cnt, kid, seg_poly, new_verte
         for u, v in seam_pairs:
             a_, b_ = idmap[u], idmap[v]
             seam_edges.add((min(a_, b_), max(a_, b_)))
+
+    # --- patterns no grid fits: the same border, filled freely ---------------
+    for p, d in outlines.items():
+        ring, flat = [], []
+        for si in range(4):
+            for e, (key, j, rev, shared) in enumerate(d["sedge"][si]):
+                parts = 2 << E.get((key, j), 0)
+                ids, places = [int(d["ids"][si][e])], [d["flat"][si][e]]
+                for k in range(1, parts):
+                    fn_ = k * LF // parts
+                    fn_ = LF - fn_ if rev else fn_
+                    ids.append(border_vertex(key, j, fn_))
+                    cum_ = seg_cum[key]
+                    s_ = cum_[-1] * (j + fn_ / LF) / int(cnt[kid[key]])
+                    places.append([np.interp(s_, cum_, d["fpoly"][(si, e)][:, c]) for c in (0, 1)])
+                if shared:
+                    for u, v in zip(ids, ids[1:] + [int(d["ids"][si][e + 1])]):
+                        seam_edges.add((min(u, v), max(u, v)))
+                ring += ids
+                flat += places
+        pts, made = _fill_outline(np.array(flat, float), edge_length, lambda q: level_at(d, q), maxlevel)
+        inner = pts[len(ring):]
+        if len(inner):
+            q_ti, q_bc = _locate_flat(d["Lloc"], d["tl"], inner)
+            for k in np.nonzero(q_ti < 0)[0]:
+                v = int(np.argmin(((d["Lloc"] - inner[k]) ** 2).sum(1)))
+                hit = np.argwhere(d["tl"] == v)[0]
+                q_ti[k], q_bc[k] = hit[0], np.eye(3)[hit[1]]
+            ring += [new_vertex(co) for co in (d["Ploc"][d["tl"][q_ti]] * q_bc[:, :, None]).sum(1)]
+        for f in made:
+            f = f[::-1] if flat_cw[p] else f
+            faces.append([int(ring[i]) for i in f])
+            face_uv.append([pts[i] for i in f])
+            face_pat.append(p)
 
 
 def make_object(context, obj, res, name_suffix="_Retopo"):
