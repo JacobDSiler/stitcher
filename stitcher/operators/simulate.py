@@ -16,6 +16,8 @@ from ..cloth import pieces, solver
 from ..reg import safe_register_classes, safe_unregister_classes
 
 PIN = "Pin"
+SETTLED = "stitcher_settled"
+MADE_FOR = "stitcher_avatar_of"  # on an avatar: the MD file it came from
 GRAB = 0.05  # radius of the bit of cloth the mouse takes hold of, metres
 
 
@@ -50,10 +52,18 @@ class Session:
         self.before = self.mesh.x.copy()
         self.pinned = self._pins(obj)
         self.riders = self._riders(obj)
+        self.settled = obj.get(SETTLED)  # on what it last came to rest
+        if self.settled is not None:
+            self.settled = list(self.settled)
         self.body = drape.body_parts(scene)
         self.project = None
         if self.body is None and not scene.stitcher_body and obj.stitcher_md_project:
             self.project = bpy.path.abspath(obj.stitcher_md_project)
+        body = scene.stitcher_body
+        self.own = np.allclose(obj.matrix_world, Matrix(), atol=1e-4) and bool(self.project) or (
+            body is not None and bool(obj.stitcher_md_project) and body.get(MADE_FOR) == obj.stitcher_md_project
+            and np.allclose(obj.matrix_world, body.matrix_world, atol=1e-4))
+        self.made_for = obj.stitcher_md_project
         self.new_avatar = None
         self.points = None
         self.frames = 0
@@ -112,6 +122,27 @@ class Session:
         s = self.settings
         self.options = s.gravity, bool(s.layers), int(s.steps), s.friction
 
+    def _support(self, points):
+        """What holds the garment up, in a few numbers: the body, the pins, gravity
+        and where the garment is on them."""
+        def sums(x):
+            return [len(x), *x.min(0), *x.max(0), *x.mean(0), *x.std(0)] if len(x) else [0.0] * 13
+        body = np.zeros((0, 3)) if self.body is None else np.asarray(self.body[0])
+        pins = np.zeros((0, 3)) if self.pinned is None else points[self.pinned]
+        return [float(v) for v in (*sums(body), *sums(pins), *points.mean(0), self.options[0])]
+
+    def _balanced(self):
+        """Does the garment hang where it had settled? As it came from MD, on its own
+        avatar, or as it last came to rest here. On anything else it finds its own way."""
+        now = self._support(self.before)
+        if self.settled is not None:
+            return len(self.settled) == len(now) and np.allclose(self.settled, now, rtol=0, atol=0.002)
+        return self.own and self.options[0] == 1
+
+    def rest(self, obj):
+        """Note on what the garment came to rest, or that it had not yet."""
+        obj[SETTLED] = self._support(self.points) if self.cloth.speed < 0.05 else [0.0]
+
     # -- in the thread ---------------------------------------------------
 
     def prepare(self, progress=lambda share: None):
@@ -130,6 +161,8 @@ class Session:
         self.light = pieces.light_copy(self.mesh, self.distance, progress)
         if self.settings.keep_folds:
             self.cloth = self.light.cloth(True)
+            if not self._balanced():
+                self.cloth.release()
         else:
             self.cloth = self.light.cloth(False)
         if self.body is not None:
@@ -155,6 +188,8 @@ class Session:
     def step(self):
         cloth = self.cloth
         gravity, cloth.layers, cloth.substeps, friction = self.options
+        if gravity != cloth.gravity and self.frames:
+            cloth.release()
         cloth.gravity = gravity
         for body in cloth.bodies:
             body.friction = friction
@@ -219,6 +254,7 @@ class Session:
             body.hide_set(True)
             body.hide_render = True
             context.scene.stitcher_body = body
+            body[MADE_FOR] = self.made_for
 
 
 def _settle(context, session):
@@ -265,6 +301,7 @@ on itself. Drag the cloth with the mouse. Space or this button keeps the result,
                 session.step()
             session.show(session.points)
             session.wear(session.object(), False)
+            session.rest(session.object())
             session.keep_avatar(context)
         except (Stop, ValueError) as error:
             self.report({"ERROR"}, str(error))
@@ -444,6 +481,8 @@ on itself. Drag the cloth with the mouse. Space or this button keeps the result,
                 session.show(session.points)
             if self.ending != "LOST" and (session.points is not None or self.ending == "BACK"):
                 session.wear(session.object(), self.ending == "BACK")
+                if self.ending != "BACK":
+                    session.rest(session.object())
             session.keep_avatar(context)
         except (Stop, ReferenceError) as stop:
             self.error = self.error or str(stop)
@@ -498,6 +537,7 @@ It starts hidden: the eye button shows it"""
         body.hide_set(True)
         body.hide_render = True
         context.scene.stitcher_body = body
+        body[MADE_FOR] = obj.stitcher_md_project
         return {"FINISHED"}
 
 

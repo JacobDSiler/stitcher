@@ -1039,7 +1039,78 @@ class Simulation(SimulationCase):
         after = self.simulate(obj, 45)  # finds the avatar by itself
         self.assertIsNotNone(self.scene.stitcher_body)
         self.assertLess(np.abs(np.median(after[:, 2] - before[:, 2])), 0.02)
-        self.assertGreater(np.linalg.norm(after[:, :2], axis=1).min(), 0.098)
+        start = np.linalg.norm(before[:, :2], axis=1).min()
+        self.assertGreater(np.linalg.norm(after[:, :2], axis=1).min(), min(0.098, start - 1e-4))
+
+    def test_settled_garment_hangs_still(self):
+        """Nothing is pulled, so nothing moves: straight from MD and on a second go."""
+        self.settings(distance=25)
+        obj, _path = self.md(radius=100.0, low=-600.0)
+        before = co(obj)
+        after = self.simulate(obj, 30)
+        self.assertLess(np.abs(after - before).max(), 0.0005)
+        self.assertLess(np.abs(self.simulate(obj, 30) - after).max(), 0.0005)
+
+    def test_garment_falls_without_what_held_it(self):
+        self.settings(distance=25)
+        obj, _path = self.md(radius=100.0, low=-600.0)
+        first = np.median(self.simulate(obj, 10)[:, 2])
+        self.scene.stitcher_body.location.z -= 3  # the avatar goes, the garment does not
+        bpy.context.view_layer.update()
+        self.assertLess(np.median(self.simulate(obj, 25)[:, 2]), first - 0.05)
+
+    def test_pulled_cloth_comes_back(self):
+        from stitcher.operators.simulate import Session
+
+        self.settings(distance=25)
+        obj, _path = self.md(radius=100.0, low=-600.0)
+        select(obj)
+        session = Session(bpy.context, obj)
+        session.prepare()
+        x = session.light.start
+        held = np.argsort(x[:, 2])[:6]
+        for k in range(50):
+            session.drag = (held, x[held] + (0, 0, 0.03)) if k < 10 else None
+            session.step()
+            if k == 9:
+                self.assertGreater(np.linalg.norm(session.light_now - x, axis=1).max(), 0.02)
+        self.assertLess(np.median(np.linalg.norm(session.light_now - x, axis=1)), 0.01)
+        session.cloth.release()  # a new fabric, say: its weight is its own again
+        self.assertEqual(session.cloth._weightless().max(), 0)
+
+    def test_layers_keep_their_sides(self):
+        """Fine folds of an inner layer do not come through the layer on top."""
+        from stitcher.cloth import pieces
+
+        self.settings(distance=30)
+        outer = grid("Outer", 20, 20, origin=(0, 0, 1.004), size=(0.4, 0.4))
+        inner = grid("Inner", 60, 60, origin=(0, 0, 1.0), size=(0.4, 0.4))
+        for v in inner.data.vertices:
+            v.co.z += 0.003 * np.sin(v.co.x * 400)
+        select(inner, outer)
+        bpy.context.view_layer.objects.active = outer
+        bpy.ops.object.join()
+        mesh = drape.gather(self.scene, outer)
+        light = pieces.light_copy(mesh, 0.03)
+        np.testing.assert_allclose(light.dress(light.start), mesh.x, atol=1e-6)
+        n = 21 * 21
+        x = light.start.copy()
+        cloth = light.cloth(True)
+        pairs = cloth._layer_contacts()
+        cloth.squeeze = np.zeros_like(cloth.x)
+        moved = cloth.x + np.random.default_rng(0).normal(0, 0.002, cloth.x.shape)
+        start = moved.copy()
+        cloth._push_layers(moved, cloth.x.copy(), pairs)
+        push = (moved - start) * cloth.mass[:, None]  # as hard one way as the other
+        self.assertGreater(np.abs(push).sum(), 0)
+        self.assertLess(np.abs(push.sum(0)).max(), 1e-9 * np.abs(push).sum() + 1e-15)
+        top = light.piece == light.piece[np.argmax(x[:, 2])]
+        x[top, 2] -= 0.003  # pressed together: the folds would show
+        out = light.dress(x)
+        self.assertLess((out[n:, 2] > out[:n, 2].max() + 1e-4).mean(), 0.02)
+        light.layers = light.layers[0], None
+        out = light.dress(x)
+        self.assertGreater((out[n:, 2] > out[:n, 2].max() + 1e-4).mean(), 0.05)
 
     def test_places_on_slivers_stay_finite(self):
         from stitcher.cloth import pieces

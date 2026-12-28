@@ -56,6 +56,9 @@ Press Simulate in the Stitcher tab. The garment drapes live with the fabric valu
 avatar saved in the .zprj (loaded hidden; the eye button shows it) or on any mesh picked under Avatar.
 
 - Drag the cloth with the mouse. Space keeps the result, Esc puts the garment back.
+- A garment from MD starts settled, so nothing moves until you pull it, reshape it or change its fabric.
+  Move or swap the avatar, or change gravity, and the whole garment finds its own way again.
+- Linings, facings and straps stay on the piece they are sewn to, and layers keep their order.
 - Particle Distance works as in MD: a lighter copy is simulated and the full mesh follows.
 - Fabric values can be changed while it runs. Presets are typical figures, not MD's own library.
 - Seams pull shut but stay editable; Sew Garment still joins them for good.

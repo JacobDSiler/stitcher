@@ -11,12 +11,27 @@ from mathutils.bvhtree import BVHTree
 
 GRAVITY = 9.81
 FRAME = 1 / 30
+HOLD = 0.03  # how far cloth can stray before the drape it came with is lost, metres
+SWING = 0.1  # length of the pendulum that hanging cloth swings back like, metres
 TIGHT = 0.04  # stretch that tight cloth is solved with
 MOST = 40  # triangles one point can touch at a time
 
 
 def dot(a, b):
     return np.einsum("ij,ij->i", a, b)
+
+
+def _axes(p):
+    """Three directions that turn with each pair of triangles: along the edge
+    they share, out from it, and across."""
+    along = p[:, 1] - p[:, 0]
+    out = np.cross(along, p[:, 2] - p[:, 0]) - np.cross(along, p[:, 3] - p[:, 0])
+    along = along / np.maximum(np.sqrt(dot(along, along)), 1e-12)[:, None]
+    long = np.sqrt(dot(out, out))
+    side = np.cross(along, p[:, 2] - p[:, 0])
+    out = np.where((long > 1e-9)[:, None], out, side)  # folded flat on itself
+    out = out / np.maximum(np.sqrt(dot(out, out)), 1e-12)[:, None]
+    return np.stack([along, out, np.cross(along, out)], 1)
 
 
 def color(groups, count):
@@ -104,6 +119,8 @@ class Cloth:
         self.gravity, self.air, self.substeps = 1.0, 0.6, 24
         self.time, self.speed = 0, 0.0
         self.net, self.net_from, self.taken, self.piece, self.near = None, None, None, None, 0.0
+        self.home = self.calm = self.space = None  # see _weightless
+        self.folded = self.creases = None  # where the particles were when the folds were made
         # Particles that are one point once their seam has closed
         self.point = np.arange(n)
         self.x, self.v = x, np.zeros_like(x)
@@ -135,6 +152,7 @@ class Cloth:
             return np.stack([np.bincount(self.point, self.own_mass * value[:, k]) for k in range(3)], 1) / self.mass[:, None]
 
         self.x, self.v = gather(now), gather(speed)
+        self.space = None
         self.batches = None
         self._build()
         return True
@@ -152,6 +170,7 @@ class Cloth:
         self.stretch = []
         if self.batches is None:  # only depends on what is joined to what
             self.batches = color(self.tris, n)
+        self.batched = np.concatenate(self.batches) if len(self.batches) else np.zeros(0, np.int64)
         for batch in self.batches:
             r, t = rows[batch], self.tris[batch]
             self.stretch.append((
@@ -180,11 +199,15 @@ class Cloth:
         e1, e2 = x[t[:, 1]] - x[t[:, 0]], x[t[:, 2]] - x[t[:, 0]]
         a, b, c, d = (inverse[:, i, j][:, None] for i, j in ((0, 0), (1, 0), (0, 1), (1, 1)))
         weft, warp = e1 * a + e2 * b, e1 * c + e2 * d
+        self.folded = x.copy()
+        self.home, self.calm = x.copy(), np.ones(len(x))
+        self.space = None
         rest = np.stack([np.sqrt(dot(weft, weft)), np.sqrt(dot(warp, warp)), dot(weft, warp)], 1)
         self.taken = rest.copy()
-        worn = (np.abs(rest[:, :2] / strain - 1) < 0.5).all(1)
-        rest[:, :2] = np.clip(rest[:, :2] / strain, 0.5, 1.02)
-        rest[:, 2] = np.clip(rest[:, 2] / strain.prod(1), -0.5, 0.5)
+        ratio = rest[:, :2] / strain
+        worn = ((ratio > 0.08) & (ratio < 2.5)).all(1)  # ruffles are gathered very tightly
+        rest[:, 2] = np.clip(rest[:, 2] / strain.prod(1), -0.9, 0.9)
+        rest[:, :2] = ratio
         rest[~worn] = 1, 1, 0
         # Slivers along seams say more about the meshing than about the cloth
         f = self.flat[t]
@@ -201,7 +224,10 @@ class Cloth:
         rest[:, :2] *= looser
         rest[:, 2] *= looser.prod(1)
         self.fabric[:, :2][part] *= tight[part] / TIGHT
-        self.rest = rest
+        # As it lies now, with nothing pulling: what balanced cloth is measured by
+        self.still = self.taken.copy()
+        self.loose = rest
+        self.rest = self.still.copy()
         self._build()
 
     def reshape(self, flat, length=None):
@@ -230,6 +256,8 @@ class Cloth:
         self.fabric = np.asarray(table, np.float64)[slot].copy()
         self.plain = self.fabric.copy()
         self.fabric[:, :2] *= firmer
+        self.release()
+        self.folded = None
         self._weigh()
         self.mass = np.bincount(self.point, self.own_mass)
         self._build()
@@ -282,6 +310,12 @@ class Cloth:
         n = len(self.x)
         times = np.maximum(np.bincount(points.ravel(), minlength=n), 1)
         share = self.w[points] * k / times[points]
+        self.creases = None
+        if self.folded is not None:
+            # The folds the cloth was worn with are its rest: how far each edge is bent
+            was = self.folded[np.stack([a, b, c, d], 1)[good]]
+            bent = np.einsum("ij,ijk->ik", k, was)
+            self.creases = np.einsum("ijk,ik->ij", _axes(was), bent)
         self.hinges = points, k, soft, (self.w[points] * k ** 2).sum(1), share
 
     def hold(self, particles, places):
@@ -291,11 +325,24 @@ class Cloth:
     def frame(self):
         h = FRAME / self.substeps
         x, v = self.x, self.v
+        balance = self._balance()
+        if self.creases is not None:
+            self.crease = np.einsum("ijk,ij->ik", _axes(x[self.hinges[0]]), self.creases)
         self.force = self._tension()
         self.squeeze = self.force * (self.w * h * h)[:, None]
-        contacts = [self._press(self._body_contacts(body), h) for body in self.bodies]
+        contacts = [self._body_contacts(body) for body in self.bodies]
+        if self.calm is not None and self.space is None and contacts:
+            at, places, normals = contacts[0]  # cloth lying closer than it should may stay so
+            self.space = np.full(len(x), 1.0)
+            self.space[at] = np.maximum(dot(x[at] - places, normals), -0.01)
+        contacts = [self._press(contact, h) for contact in contacts]
         layers = self._layer_contacts() if self.layers else None
-        fall = np.array([0, 0, -GRAVITY * self.gravity * h])
+        fall = np.outer(1 - np.broadcast_to(balance, len(x)), (0, 0, -GRAVITY * self.gravity * h))
+        if self.calm is not None:
+            # Hanging cloth swings back like a pendulum
+            home = np.stack([np.bincount(self.point, self.home[:, k]) for k in range(3)], 1)
+            home /= np.bincount(self.point)[:, None]
+            fall += (home - x) * (balance * GRAVITY / SWING * h)[:, None]
         slow = np.exp(-self.air * h * 4)
         start = x.copy()
         top = 4.0  # m/s; faster only ever happens when something has gone wrong
@@ -342,10 +389,11 @@ class Cloth:
         for k in range(on.shape[1]):
             np.add.at(load, on[:, k], self.mass * share[:, k])
         w = 1 / np.maximum(load, 1e-9)
-        self.net = nodes, on, share, []
+        self.net, self.net_rows = (nodes, on, share, []), []
         for batch in color(edges, len(nodes)):
             e = edges[batch]
-            self.net[3].append((e, length[batch], 1 / stiffness[batch], w[e[:, 0]], w[e[:, 1]]))
+            self.net[3].append((e, length[batch].copy(), 1 / stiffness[batch], w[e[:, 0]], w[e[:, 1]]))
+            self.net_rows.append(batch)
 
     def _solve_net(self, x, rate):
         nodes, on, share, batches = self.net
@@ -368,6 +416,8 @@ class Cloth:
         if self.hinges is not None:
             p, k, soft, weight, share = self.hinges
             bent = np.einsum("ij,ijk->ik", k, x[p])
+            if self.creases is not None:
+                bent -= self.crease
             much = np.einsum("ij,ij->i", bent, bent)
             push = -1.0 / (weight + soft * rate)  # C / |C| cancels
             push[much < 1e-24] = 0
@@ -440,6 +490,46 @@ class Cloth:
         push = np.maximum(-dot(force[at], normals), 0) * self.w[at]
         return at, places, normals, np.minimum(push * h * h, 0.004)
 
+    def _weightless(self):
+        """How far each point is still held up by the drape it came with, 0 to 1.
+
+        Garments arrive settled: every bit of cloth hangs balanced, its folds and
+        neighbours carrying its weight. Working that out anew would only end up a
+        little worse. So while cloth is where it was, it stays balanced; where it
+        is dragged or cut anew, its weight is its own again."""
+        if self.calm is None:
+            return 0.0
+        far = ((self.x[self.point] - self.home) ** 2).sum(1)
+        calm = self.calm * np.exp(-far / HOLD ** 2)
+        return np.bincount(self.point, calm) / np.bincount(self.point)
+
+    def _balance(self):
+        """Weight and tension come and go together."""
+        calm = self._weightless()
+        if self.calm is not None:
+            t = self.point[self.corners]
+            share = (calm[t].sum(1) / 3)[:, None]
+            self.rest[:] = self.loose + (self.still - self.loose) * share
+            at = 0
+            for batch in self.stretch:
+                n = len(batch[0])
+                batch[4][:] = self.rest[self.tri_rows[self.batched[at:at + n]]]
+                at += n
+            if self.net is not None:  # no shorter than it was worn, either
+                nodes, edges, length = self.net_from[:3]
+                ends = nodes[edges]
+                d = self.home[ends[:, 1]] - self.home[ends[:, 0]]
+                share = calm[self.point[ends]].min(1)
+                length = length + np.maximum(np.sqrt(dot(d, d)) - length, 0) * share
+                for batch, rows in zip(self.net[3], self.net_rows):
+                    batch[1][:] = length[rows]
+        return calm
+
+    def release(self, amount=None):
+        """Let cloth hang by its own weight: all of it, or each particle by a share."""
+        if self.calm is not None:
+            self.calm = np.zeros_like(self.calm) if amount is None else self.calm * (1 - np.clip(amount, 0, 1))
+
     def _tension(self):
         x, t, r = self.x, self.tris, self.tri_rows
         inverse, rest = self.inverse[r], self.rest[r]
@@ -461,7 +551,10 @@ class Cloth:
         if not len(at):
             return
         p = x[at]
-        deep = body.gap + self.thickness[at] / 2 - dot(p - places, normals)
+        room = body.gap + self.thickness[at] / 2
+        if self.space is not None and body is self.bodies[0]:
+            room = np.minimum(room, self.space[at])
+        deep = room - dot(p - places, normals)
         hit = deep > 0
         if not hit.any():
             return
@@ -529,22 +622,31 @@ class Cloth:
         self._touch = key[order], side[order]
         thick = (self.thickness[i] + self.thickness[t[k, 0]]) / 2
         # Layers that start closer than their thickness are eased apart, not shot apart
-        gap = np.minimum(thick, np.maximum(away * side, 0) + 0.0002)
+        gap = np.minimum(thick, np.maximum(away * side, 0) + (0.0002 if self.calm is None else 0.0))
         share = np.stack([1 - s - r, s, r], 1)
-        lined, keep = self._lined(i, k, away)
+        lined, keep, spare = self._lined(i, k, away, share)
         if lined.any():
             side[lined], gap[lined] = 1.0, keep[lined]
+            use = ~spare
+            i, k, share, side, gap, lined = i[use], k[use], share[use], side[use], gap[use], lined[use]
         return i, t[k], share, side, gap, lined
 
-    def _lined(self, i, k, away):
+    def _lined(self, i, k, away, share):
         """Contacts between a piece and its lining: sewn to each other and lying
-        flat together. They keep the distance they had, both ways."""
-        none = np.zeros(len(i), bool), np.zeros(len(i))
+        together there. They keep the distance they had, and do not slide.
+
+        Returns which contacts those are, the distance to keep, and which to leave
+        out: each spot is held to the nearest place on the other piece only."""
+        none = np.zeros(len(i), bool), np.zeros(len(i)), np.zeros(len(i), bool)
         if self.piece is None or self.taken is None:
             return none
         count = int(self.piece.max()) + 1
         other = self.piece[self.corners[self.tri_rows[k], 0]]
         key = i * count + other
+        beyond = np.maximum(-share.min(1), 0)  # over the edge of the triangle
+        order = np.lexsort((np.abs(away) + 0.01 * beyond, key))
+        nearest = np.zeros(len(i), bool)
+        nearest[order[np.unique(key[order], return_index=True)[1]]] = True
         if self.lining is None:
             sewn = np.unique(np.column_stack([self.weld, self.piece]), axis=0)
             first = np.searchsorted(sewn[:, 0], np.arange(sewn[-1, 0] + 2))
@@ -557,23 +659,16 @@ class Cloth:
                         np.add.at(joined, (rows[:, a], rows[:, b]), 1)
             lead = self.piece[self.members[self.first[:-1]]]
             single = np.diff(self.first) == 1  # not on a seam
-            total = np.bincount(lead[single], minlength=count)
-            near = np.abs(away) < 0.004
-            _, at = np.unique(key[near], return_index=True)
-            at = np.nonzero(near)[0][at]
-            at = at[single[i[at]]]
-            close = np.zeros((count, count), int)
-            np.add.at(close, (lead[i[at]], other[at]), 1)
-            flat = (joined > 2) & (close > 0.7 * np.maximum(total, 1)[:, None]) & (total[:, None] > 0)
-            keep = flat[lead[i], other] & near & single[i]
-            order = np.lexsort((np.abs(away[keep]), key[keep]))
-            keys, at = np.unique(key[keep][order], return_index=True)
-            self.lining = keys, away[keep][order][at]
+            # Spot by spot: a lining often lies on several pieces, each in part
+            keep = (joined[lead[i], other] > 2) & (np.abs(away) < 0.004) & single[i] & nearest
+            order = np.argsort(key[keep])
+            self.lining = key[keep][order], away[keep][order]
         keys, values = self.lining
         if not len(keys):
             return none
         at = np.minimum(np.searchsorted(keys, key), len(keys) - 1)
-        return keys[at] == key, values[at]
+        known = keys[at] == key
+        return known & nearest, values[at], known & ~nearest
 
     def _apart(self, i, k):
         """Not close together on the same pattern."""
@@ -598,20 +693,26 @@ class Cloth:
             return
         i, t, share, n, deep = i[hit], t[hit], share[hit], n[hit], np.clip(deep[hit], -0.002, 0.004)
         w = self.w
-        total = w[i] + (w[t] * share ** 2).sum(1)
+        # A point with several contacts lends each a part of its mass. Averaging their
+        # pushes instead would push two layers unequally, and lined cloth would drive
+        # itself along
+        count = np.bincount(np.concatenate([i, t.ravel()]), minlength=len(x))
+        light = w * count
+        total = light[i] + (light[t] * share ** 2).sum(1)
         push = deep / total
         # Layers grip each other as hard as they are pressed together
         grip = np.clip(-dot(self.squeeze[i], n), 0, 0.004)
         slide = (x[i] - before[i]) - ((x[t] - before[t]) * share[:, :, None]).sum(1)
         slide -= n * dot(slide, n)[:, None]
         long = np.sqrt(dot(slide, slide)) + 1e-12
-        drag = np.minimum(1.0, 0.5 * np.maximum(np.abs(deep), grip) / long) / total
+        drag = np.where(lined[hit], 1.0, np.minimum(1.0, 0.5 * np.maximum(np.abs(deep), grip) / long)) / total
         force = n * push[:, None] - slide * drag[:, None]
         at = np.concatenate([i, t[:, 0], t[:, 1], t[:, 2]])
         move = np.concatenate([force * w[i][:, None]] + [
             -force * (w[t[:, q]] * share[:, q])[:, None] for q in range(3)])
-        count = np.maximum(np.bincount(at, minlength=len(x)), 1)
+        # Layers ease apart, they do not bounce. A lining is a lasting link, though: were
+        # its pull kept out of the speed, the cloth would answer it and creep along
+        ease = np.tile(np.where(lined[hit], 0.0, 0.8), 4)
         for k in range(3):
-            step = np.bincount(at, move[:, k], len(x)) / count
-            x[:, k] += step
-            before[:, k] += 0.8 * step  # layers ease apart, they do not bounce
+            x[:, k] += np.bincount(at, move[:, k], len(x))
+            before[:, k] += np.bincount(at, move[:, k] * ease, len(x))

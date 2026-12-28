@@ -17,6 +17,9 @@ from mathutils.kdtree import KDTree
 from .solver import Cloth, dot
 
 NEAR = 8  # nodes of the coarse net that share in moving a particle
+BESIDE = 0.012  # how near another piece has to lie to count as a layer, metres
+LINED = 0.006  # linings lie closer than this to what they line
+CLEAR = 0.0006  # what is left between layers that would cross
 SLACK = 1.03  # the net only takes over where cloth is stretched further than this
 EASE = 0.008  # how far a pattern's outline may move in one step, metres
 CRACK = 0.008  # a gap this small along a seam is closed on the real mesh, metres
@@ -452,12 +455,12 @@ class Light:
         self.off = np.linalg.solve(np.swapaxes(axes, 1, 2), off[:, :, None])[:, :, 0]
         self.count = np.maximum(np.bincount(mesh.vertex[self.carried], minlength=len(mesh.x)), 1)
         self.moved = np.bincount(mesh.vertex[self.carried], minlength=len(mesh.x)) > 0
-        self.linings = self._linings(trees)
+        self.layers = self._layers(trees)
         self.facing = self._facing()
 
     def _facing(self):
         """For every real vertex on an open seam: the spot across from it, as
-        (vertex, one, other, share of the other)."""
+        (vertex, one, other, share of the other, how far apart they were)."""
         m = self.mesh
         rows = []
         for seam in m.seams:
@@ -478,18 +481,22 @@ class Light:
         rows = np.concatenate(rows)
         v, a, b = rows[:, :3].astype(np.int64).T
         apart = (v != a) & (v != b)
-        return v[apart], a[apart], b[apart], rows[apart, 3]
+        v, a, b, share = v[apart], a[apart], b[apart], rows[apart, 3]
+        across = m.x[a] * (1 - share)[:, None] + m.x[b] * share[:, None] - m.x[v]
+        was = np.sqrt(dot(across, across))
+        return v, a, b, share, np.where(was < 2 * CRACK, was, 0)  # wider: still to be sewn
 
     def _close(self, out):
         """Bring the real edges of closed seams together. The light copy's seams
         are shut, but between its particles each side follows its own cloth."""
         if self.facing is None:
             return
-        v, a, b, share = self.facing
+        v, a, b, share, was = self.facing
         for _ in range(2):
             across = out[a] * (1 - share)[:, None] + out[b] * share[:, None] - out[v]
             far = np.sqrt(dot(across, across))
-            shut = np.clip(2 - far / CRACK, 0, 1)  # not while it is still being pulled together
+            open_ = np.maximum(far - was, 0) / np.maximum(far, 1e-12)
+            shut = open_ * np.clip(2 - far / CRACK, 0, 1)  # not while it is still being pulled together
             count = np.maximum(np.bincount(v, minlength=len(out)), 1)
             for k in range(3):
                 out[:, k] += np.bincount(v, across[:, k] * shut / 2, len(out)) / count
@@ -515,55 +522,111 @@ class Light:
             out[total > 0, k] = sum_[total > 0] / total[total > 0]
         return out
 
-    def _linings(self, trees):
-        """Pieces lying flat on a bigger piece they are sewn to: linings, pockets,
-        doubled straps. Their real vertices are fixed to the cloth beneath, or
-        the two would show through each other."""
+    def _layers(self, trees):
+        """Which real vertices lie close to another piece, and on which side of it.
+
+        Pieces sewn to a bigger one and lying on it (linings, facings, pockets,
+        doubled straps) keep their distance from it. Everything else only has to
+        stay on its own side, and there the piece with the finer folds gives way."""
         m = self.mesh
         sewn = np.unique(np.column_stack([self.weld, self.piece]), axis=0)
         first = np.searchsorted(sewn[:, 0], np.arange(sewn[-1, 0] + 2))
-        pairs = {}
+        joined = {}
         for a, b in zip(first[:-1], first[1:]):
             group = sewn[a:b, 1].tolist()
             for i in group:
                 for j in group:
                     if i != j:
-                        pairs[(i, j)] = pairs.get((i, j), 0) + 1
-        size = {}
+                        joined[(i, j)] = joined.get((i, j), 0) + 1
+        size, rough, box, cloth, own = {}, {}, {}, {}, {}
+        far = np.sqrt(dot(self.off, self.off))
+        seam = np.bincount(m.vertex, minlength=len(m.x)) > 1
         for p, (used, _shape, _local, _tree, mine) in trees.items():
-            f = m.flat[m.tris[mine]]
-            size[p] = _size(f)
-        out = []
+            t = m.vertex[m.tris[mine]]
+            size[p] = _size(m.flat[m.tris[mine]])
+            rough[p] = float(far[used].mean())
+            own[p] = np.unique(m.vertex[used])
+            box[p] = m.x[own[p]].min(0) - BESIDE, m.x[own[p]].max(0) + BESIDE
+            verts, local = np.unique(t, return_inverse=True)
+            cloth[p] = m.tris[mine], BVHTree.FromPolygons(m.x[verts].tolist(), local.reshape(-1, 3).tolist())
+        linings, others = [], []
         for p in sorted(size, key=lambda q: (-size[q], q)):
-            best = None
-            used = trees[p][0]
-            points = m.x[m.vertex[used]]
-            few = points[:: max(1, len(points) // 60)]
+            v = own[p][~seam[own[p]]]
+            best, found = np.full(len(v), np.inf), None
             for q in size:
-                if pairs.get((p, q), 0) < 3 or (-size[q], q) >= (-size[p], p):
+                if q == p:
                     continue
-                t = m.vertex[m.tris[trees[q][4]]]
-                verts, local = np.unique(t, return_inverse=True)
-                tree = BVHTree.FromPolygons(m.x[verts].tolist(), local.reshape(-1, 3).tolist())
-                hits = [tree.find_nearest(x, 0.004)[0] is not None for x in few.tolist()]
-                if np.mean(hits) > 0.9 and (best is None or np.mean(hits) > best[0]):
-                    best = np.mean(hits), t, tree
-            if best is None:
-                continue
-            _share, t, tree = best
-            keep, rows = [], []
-            for i, x in enumerate(points.tolist()):
-                _at, _n, row, _d = tree.find_nearest(x, 0.006)
-                if row is not None:
-                    keep.append(i)
-                    rows.append(row)
-            v, t = m.vertex[used[keep]], t[rows]
-            apart = (t != v[:, None]).all(1)  # vertices of the seam itself stay
-            v, t = v[apart], t[apart]
-            share, away = self._foot(m.x, v, t)
-            fits = (share > -0.3).all(1)
-            out.append((v[fits], t[fits], share[fits], away[fits]))
-        return out
+                on = joined.get((p, q), 0) > 2 and (-size[q], q) < (-size[p], p)
+                gives = (rough[q], q) < (rough[p], p)
+                low, high = box[q]
+                near = np.nonzero(((m.x[v] > low) & (m.x[v] < high)).all(1))[0]
+                places, tree = cloth[q]
+                rows = [tree.find_nearest(x, BESIDE)[2] for x in m.x[v[near]].tolist()]
+                hit = np.array([row is not None for row in rows], bool)
+                if not hit.any():
+                    continue
+                at, places = near[hit], places[[row for row in rows if row is not None]]
+                t = m.vertex[places]
+                share, away = self._foot(m.x, v[at], t)
+                inside = (share > -0.05).all(1)
+                at, t, share, away = at[inside], t[inside], share[inside], away[inside]
+                if not len(at):
+                    continue
+                hold = np.clip((LINED - np.abs(away)) / (LINED / 2), 0, 1)
+                if on and np.mean(hold > 0) > 0.3 and (hold > 0).sum() > 0.02 * len(v):
+                    if found is None:
+                        found = np.zeros((len(v), 3), np.int64), np.zeros((len(v), 3)), np.zeros(len(v)), np.zeros(len(v))
+                    closer = (np.abs(away) < best[at]) & (hold > 0)
+                    at, t, share, away, hold = at[closer], t[closer], share[closer], away[closer], hold[closer]
+                    best[at] = np.abs(away)
+                    for old, new in zip(found, (t, share, away, hold)):
+                        old[at] = new
+                else:
+                    clear = np.abs(away) > 1e-5
+                    others.append((v[at[clear]], t[clear], share[clear], away[clear], np.full(clear.sum(), gives)))
+            if found is not None:
+                held = found[3] > 0
+                linings.append((v[held], *(part[held] for part in found)))
+        others = [np.concatenate(part) for part in zip(*others)] if others else None
+        return linings, others
+
+    def _keep_layers(self, out):
+        linings, others = self.layers
+        for v, t, share, away, hold in linings:
+            place, n = self._on(out, t, share)
+            out[v] += (place + n * away[:, None] - out[v]) * hold[:, None]
+        if others is None:
+            return
+        v, t, share, away, gives = others
+        side = np.where(away > 0, 1.0, -1.0)
+        for _ in range(3):
+            place, n = self._on(out, t, share)
+            apart = out[v] - place
+            lift = dot(apart, n)
+            slid = np.sqrt(np.maximum(dot(apart, apart) - lift ** 2, 0))
+            deep = np.minimum(np.abs(away), CLEAR) - lift * side
+            # Cloth that has slid well away, or right through, is not put back
+            deep = np.where((deep > 0) & (deep < 2 * BESIDE), deep, 0) * np.clip(2 - slid / BESIDE, 0, 1)
+            hit = np.nonzero(deep)[0]
+            if not len(hit):
+                return
+            move = n[hit] * (deep * side)[hit][:, None]
+            mine, theirs = gives[hit], ~gives[hit]
+            part = share[hit][theirs]
+            part = -part / (part ** 2).sum(1)[:, None]
+            at = np.concatenate([v[hit][mine], t[hit][theirs].ravel()])
+            move = np.concatenate([move[mine], (part[:, :, None] * move[theirs][:, None]).reshape(-1, 3)])
+            much = np.concatenate([np.ones(mine.sum()), np.abs(part).ravel()])
+            count = np.maximum(np.bincount(at, much, len(out)), 1)
+            for k in range(3):
+                out[:, k] += np.bincount(at, move[:, k], len(out)) / count
+
+    @staticmethod
+    def _on(x, t, share):
+        a, b, c = (x[t[:, k]] for k in range(3))
+        n = np.cross(b - a, c - a)
+        n /= np.maximum(np.sqrt(dot(n, n)), 1e-15)[:, None]
+        return a * share[:, :1] + b * share[:, 1:2] + c * share[:, 2:], n
 
     @staticmethod
     def _foot(x, v, t):
@@ -597,11 +660,7 @@ class Light:
         out = np.stack([np.bincount(v, place[self.carried, k], n) for k in range(3)], 1) / self.count[:, None]
         out[~self.moved] = self.mesh.x[~self.moved]
         self._close(out)
-        for v, t, share, away in self.linings:
-            a, b, c = (out[t[:, k]] for k in range(3))
-            n = np.cross(b - a, c - a)
-            n /= np.maximum(np.sqrt(dot(n, n)), 1e-15)[:, None]
-            out[v] = np.einsum("ij,ijk->ik", share, out[t]) + n * away[:, None]
+        self._keep_layers(out)
         return out
 
     def worn(self):
@@ -642,6 +701,7 @@ class Light:
         if self.net_edges is not None:
             a, b, worn, slack = self.net_edges
             length = slack * np.linalg.norm((flat[a] - flat[b]) * worn, axis=1)
+        cloth.release(np.linalg.norm(flat - self.flat, axis=1) / 0.01)
         cloth.reshape(flat, length)
 
     def _net(self, cloth):
@@ -716,7 +776,7 @@ class Light:
                 at = on[t].reshape(len(t), -1)
                 weight = share[t].reshape(len(t), -1) * cloth.area[:, None]
                 total = np.maximum(np.bincount(at.ravel(), weight.ravel(), n), 1e-15)
-                local = [np.bincount(at.ravel(), (weight * cloth.rest[:, k:k + 1]).ravel(), n) / total
+                local = [np.bincount(at.ravel(), (weight * cloth.loose[:, k:k + 1]).ravel(), n) / total
                          for k in (0, 1)]
                 way = self.flat[nodes[edges[:, 0]]] - self.flat[nodes[edges[:, 1]]]
                 worn = np.stack([(v[edges[:, 0]] + v[edges[:, 1]]) / 2 for v in local], 1)
