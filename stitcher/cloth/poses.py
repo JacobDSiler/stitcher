@@ -10,7 +10,7 @@ import numpy as np
 from mathutils.bvhtree import BVHTree
 
 from .. import deform
-from . import solver
+from . import rig, solver
 
 MOVE = 12  # frames to get into a pose
 SETTLE = 10, 28  # and to come to rest in it: at least, at most
@@ -111,13 +111,22 @@ def _even(weight, tris, rounds):
 
 
 class WearTest:
-    """A garment (the light copy), the body it hangs on, and the skeleton in that."""
+    """A garment (the light copy), the body it hangs on, and the skeleton in that.
 
-    def __init__(self, light, skeleton, verts, tris, make_cloth):
+    ``place`` turns the world into the skeleton's space, where the body faces -Y.
+    ``skin`` are weights per point of the body and bone, if it has a rig."""
+
+    def __init__(self, light, skeleton, verts, tris, make_cloth, place=None, skin=None):
+        self.place = np.eye(4) if place is None else place
+        self.back = np.linalg.inv(self.place)
         self.light, self.skeleton, self.make_cloth = light, skeleton, make_cloth
         self.verts, self.tris = verts, tris
         count = len(skeleton.names)
-        self.skin = _even(_full(*deform.skin_weights(verts, skeleton), count), tris, 25)
+        if skin is None:
+            here = verts @ self.place[:3, :3].T + self.place[:3, 3]
+            skin = _even(_full(*deform.skin_weights(here, skeleton), count), tris, 25)
+        self.skin = skin
+        self.heads = skeleton.head @ self.back[:3, :3].T + self.back[:3, 3]
         self.carried = self._carry(count)
         self.band = self._waistbands()
         t = light.tris
@@ -125,6 +134,9 @@ class WearTest:
         self.pairs, _edges = deform.face_adjacency(light.weld[t])
         self.need = np.zeros((0, len(light.start)))
         self.poses = [p for p in POSES if self._matters(p)]
+
+    def _change(self, pose, share=1.0):
+        return self.back @ matrices(self.skeleton, pose, share) @ self.place
 
     def _carry(self, count):
         """How much each bone carries each particle: as the skin beneath it does."""
@@ -171,7 +183,7 @@ class WearTest:
 
     def _matters(self, pose):
         """Does the pose move any of this garment at all?"""
-        change = matrices(self.skeleton, pose)
+        change = self._change(pose)
         x = self.light.start
         there = self._apply(np.einsum("nb,bij->nij", self.carried, change), x)
         return (np.linalg.norm(there - x, axis=1) > 0.03).mean() > 0.03
@@ -180,8 +192,8 @@ class WearTest:
     def _apply(m, x):
         return np.einsum("nij,nj->ni", m[:, :3, :3], x) + m[:, :3, 3]
 
-    def begin(self, pose):
-        self.pose = pose
+    def begin(self, name):
+        self.name = name
         self.cloth = self.make_cloth()
         self.others = self.cloth.bodies[1:]
         self.gap = self.cloth.bodies[0].gap, self.cloth.bodies[0].friction
@@ -189,27 +201,55 @@ class WearTest:
         self.before = np.tile(np.eye(4), (len(self.light.start), 1, 1))
         self.body = self.verts
 
-    def step(self):
+    def _move(self, change, body=None):
+        """The body moves, and takes the cloth along."""
+        cloth = self.cloth
+        if body is None:
+            body = self._apply(np.einsum("nb,bij->nij", self.skin, change), self.verts)
+        self.body = body
+        now = np.einsum("nb,bij->nij", self.carried, change)
+        on = now @ np.linalg.inv(self.before)
+        self.before = now
+        each = np.maximum(np.bincount(cloth.point), 1)
+        there = self._apply(on, cloth.particles())
+        cloth.x = np.stack([np.bincount(cloth.point, there[:, k]) for k in range(3)], 1) / each[:, None]
+        cloth.v *= 0.5
+        if len(self.band):
+            cloth.hold(self.band, self._apply(now, self.light.start)[self.band])
+        cloth.bodies = [solver.Body(self.body, self.tris, self.gap[1], self.gap[0]), *self.others]
+
+    def _frame(self):
+        self.cloth.frame()
+        if not np.isfinite(self.cloth.x).all():
+            raise FloatingPointError(f"the cloth came apart in {self.name}")
+
+    def reach(self, body):
+        """One of the MOVE frames that lead from how the body stands to where an
+        animation starts. Returns True while there is more to come."""
+        self.at += 1
+        if self.at == 1:
+            self.goal = rig.movement(self.verts, body, self.skin, self.skeleton.parent)
+            self.rest = body - self._apply(np.einsum("nb,bij->nij", self.skin, self.goal), self.verts)
+        s = self.at / MOVE
+        s = s * s * (3 - 2 * s)
+        change = rig.between(self.goal, self.heads, self.skeleton.parent, s)
+        self._move(change, self._apply(np.einsum("nb,bij->nij", self.skin, change), self.verts) + s * self.rest)
+        self._frame()
+        return self.at < MOVE
+
+    def follow(self, body):
+        """One frame of an animation: the body as it is now."""
+        self._move(rig.movement(self.verts, body, self.skin, self.skeleton.parent), body)
+        self._frame()
+
+    def step(self, pose):
         """One frame. Returns True while there is more to come."""
         self.at += 1
         cloth = self.cloth
         if self.at <= MOVE:
             s = self.at / MOVE
-            change = matrices(self.skeleton, self.pose, s * s * (3 - 2 * s))
-            self.body = self._apply(np.einsum("nb,bij->nij", self.skin, change), self.verts)
-            now = np.einsum("nb,bij->nij", self.carried, change)
-            on = now @ np.linalg.inv(self.before)
-            self.before = now
-            each = np.maximum(np.bincount(cloth.point), 1)
-            there = self._apply(on, cloth.particles())
-            cloth.x = np.stack([np.bincount(cloth.point, there[:, k]) for k in range(3)], 1) / each[:, None]
-            cloth.v *= 0.5
-            if len(self.band):
-                cloth.hold(self.band, self._apply(now, self.light.start)[self.band])
-            cloth.bodies = [solver.Body(self.body, self.tris, self.gap[1], self.gap[0]), *self.others]
-        cloth.frame()
-        if not np.isfinite(cloth.x).all():
-            raise FloatingPointError(f"the cloth came apart in the pose {self.pose['name']}")
+            self._move(self._change(pose, s * s * (3 - 2 * s)))
+        self._frame()
         rest = self.at - MOVE
         return rest < SETTLE[0] or (rest < SETTLE[1] and cloth.speed > CALM)
 
@@ -235,9 +275,10 @@ class WearTest:
         """Per particle, how much the cloth changes shape over all poses."""
         if not len(self.need):
             return np.zeros(len(self.light.start))
-        top = np.sort(self.need, 0)[::-1][:3]  # one stray crease is not a joint
+        many = max(3, int(np.ceil(0.1 * len(self.need))))  # one stray crease is not a joint
+        top = np.sort(self.need, 0)[::-1][:many]
         out = top.mean(0)
-        x = self.light.start  # clothes are cut the same left and right, folds fall differently
+        x = self.light.start @ self.place[:3, :3].T + self.place[:3, 3]  # clothes are cut the same left and right, folds fall differently
         from mathutils.kdtree import KDTree
 
         tree = KDTree(len(x))

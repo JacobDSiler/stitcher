@@ -63,6 +63,9 @@ avatar saved in the .zprj (loaded hidden; the eye button shows it) or on any mes
 - Linings, facings and straps stay on the piece they are sewn to, and layers keep their order.
 - Simulate Poses (under Retopo & Finish) moves the avatar through twelve poses with the garment simulated on it.
   Where the cloth bends, stretches and bunches most, Retopo then puts more quads. Quick Estimate only guesses.
+  An avatar with its own rig and animation plays that instead, over the scene's frame range; Motion chooses
+  between the animation, the twelve poses and both. The garment has to fit the avatar as it stands now, in the
+  rest pose of its rig, or at the first frame. Legs may poke through a skirt in fast strides.
 - Particle Distance works as in MD: a lighter copy is simulated and the full mesh follows.
 - Fabric values can be changed while it runs. Presets are typical figures, not MD's own library.
 - Seams pull shut but stay editable; Sew Garment still joins them for good.

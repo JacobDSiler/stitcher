@@ -216,20 +216,30 @@ def with_partners(context, obj):
     return stitching._join_objects(context, objects)
 
 
-def body_parts(scene):
-    """World points and triangles of whatever the cloth should rest on."""
-    from .operators.deform_density import _world_mesh, is_garment
+def body_objects(scene):
+    """The avatar, and the meshes that belong with it."""
+    from .operators.deform_density import is_garment
 
     body = scene.stitcher_body
     if body is not None and is_garment(body):  # picked by mistake, before that was stopped
         scene.stitcher_body = body = None
     if body is None:
-        return None
+        return []
 
     objects = [body]
     if body.parent is not None:
         objects += [o for o in body.parent.children_recursive if o.type == "MESH" and o is not body
-                    and "stitcher_source" not in o and "md_layout" not in o.data.attributes]
+                    and "stitcher_source" not in o and "md_layout" not in o.data.attributes and not is_garment(o)]
+    return objects
+
+
+def body_parts(scene):
+    """World points and triangles of whatever the cloth should rest on."""
+    from .operators.deform_density import _world_mesh
+
+    objects = body_objects(scene)
+    if not objects:
+        return None
     graph = bpy.context.evaluated_depsgraph_get()
     verts, tris, base = [], [], 0
     for o in objects:

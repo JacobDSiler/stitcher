@@ -1233,6 +1233,128 @@ class Simulation(SimulationCase):
         self.assertFalse(drape.running)
         self.assertEqual(self.scene.stitcher_sim.distance, 20)
 
+    def test_mannequin_limbs_stay_whole(self):
+        """Cloth cutting deep into a thin arm draws the skin in, not inside out."""
+        from stitcher import mannequin
+
+        class Rod:  # 2 cm thick, along X
+            @staticmethod
+            def distance(p):
+                return np.linalg.norm(p[:, 1:], axis=1) - 0.01
+
+        turn = np.linspace(0, 2 * np.pi, 24, endpoint=False)
+        skin = np.stack([np.zeros(24), 0.01 * np.cos(turn), 0.01 * np.sin(turn)], 1)
+        cloth = np.array([(0, 0.001, 0), (0, -0.001, 0), (0, 0, 0.001), (0, 0, -0.001)], float)
+        out = mannequin.make_way(skin, Rod, cloth)
+        self.assertLess(np.linalg.norm(out[:, 1:], axis=1).max(), 0.01 + 1e-9)
+        self.assertGreater((out * skin).sum(1).min(), 0)  # each on its own side
+
+    def rigged(self):
+        """Our mannequin as somebody else's character: skinned to an armature with
+        its own bone names, which walks off and lifts an arm."""
+        from stitcher import deform
+        from stitcher.cloth import poses
+        from stitcher.operators.add_mannequin import skeleton_of
+
+        bpy.ops.stitcher.add_mannequin(figure="WOMAN", fit=False)
+        body = self.scene.stitcher_body
+        skeleton = skeleton_of(body)
+        weight = poses._full(*deform.skin_weights(drape.world_points(body), skeleton), len(skeleton.names))
+        for key in list(body.keys()):
+            del body[key]
+        data = bpy.data.armatures.new("Rig")
+        rig = bpy.data.objects.new("Rig", data)
+        self.scene.collection.objects.link(rig)
+        bpy.context.view_layer.objects.active = rig
+        bpy.ops.object.mode_set(mode="EDIT")
+        for b, name in enumerate(skeleton.names):
+            bone = data.edit_bones.new("DEF_" + name)
+            bone.head, bone.tail = skeleton.head[b], skeleton.tail[b]
+            if skeleton.parent[b] >= 0:
+                bone.parent = data.edit_bones["DEF_" + skeleton.names[skeleton.parent[b]]]
+        bpy.ops.object.mode_set(mode="OBJECT")
+        for b, name in enumerate(skeleton.names):
+            group = body.vertex_groups.new(name="DEF_" + name)
+            for i in np.nonzero(weight[:, b] > 0.001)[0]:
+                group.add([int(i)], float(weight[i, b]), "REPLACE")
+        body.modifiers.new("Armature", "ARMATURE").object = rig
+        body.parent = rig
+        arm = rig.pose.bones["DEF_upperarm.L"]
+        arm.rotation_mode = "XYZ"
+        for frame, turn, way in ((1, 0.4, 0.0), (9, 1.0, -0.5)):
+            arm.rotation_euler = (turn, 0, 0)
+            arm.keyframe_insert("rotation_euler", frame=frame)
+            rig.location = (0, way, 0)
+            rig.keyframe_insert("location", frame=frame)
+        self.scene.frame_start, self.scene.frame_end = 1, 9
+        return body, rig
+
+    def test_poses_follow_a_rig(self):
+        """An animated character is played with the garment on it, though it was fitted
+        to the rest pose and the character stands elsewhere now; all is put back."""
+        from stitcher.operators import wear_test
+
+        self.settings(distance=20)
+        obj, _path = self.md(radius=100.0, low=-600.0)
+        body, rig = self.rigged()
+        self.assertTrue(wear_test.rigs(self.scene))
+        self.scene.frame_set(7)
+        select(obj)
+        before, seen = co(obj), {}
+        real = wear_test.poses.WearTest.follow
+
+        def follow(test, now):
+            real(test, now)
+            seen[test.name] = test.cloth.particles().mean(0) - test.light.start.mean(0)
+
+        wear_test.poses.WearTest.follow = follow
+        try:
+            self.assertEqual(bpy.ops.stitcher.simulate_poses("EXEC_DEFAULT"), {"FINISHED"})
+        finally:
+            wear_test.poses.WearTest.follow = real
+        self.assertEqual(list(seen), [f"frame {k}" for k in range(1, 10)])
+        self.assertLess(abs(seen["frame 1"][1]), 0.06)
+        self.assertLess(abs(seen["frame 9"][1] + 0.5), 0.06)  # it came along
+        self.assertLess(np.abs(co(obj) - before).max(), 1e-5)
+        self.assertEqual(self.scene.frame_current, 7)
+        self.assertEqual(rig.data.pose_position, "POSE")
+        self.assertFalse(body.hide_get())
+        self.assertNotIn("Stitcher Preview", bpy.data.objects)
+        self.assertFalse(drape.running)
+        # No such animation
+        self.scene.frame_start = self.scene.frame_end = 9
+        self.scene.stitcher_sim.motion = "ANIMATION"
+        select(obj)
+        obj.vertex_groups.clear()
+        bpy.ops.stitcher.simulate_poses("EXEC_DEFAULT")
+        self.assertFalse(obj.vertex_groups)
+        # Not worn at all
+        self.scene.stitcher_sim.motion = "POSES"
+        obj.location.x += 3
+        bpy.context.view_layer.update()
+        bpy.ops.stitcher.simulate_poses("EXEC_DEFAULT")
+        self.assertFalse(obj.vertex_groups)
+
+    def test_movement_of_bones(self):
+        """Bones are read back from the points they carry; one without points goes along."""
+        from stitcher.cloth import rig
+
+        rng = np.random.default_rng(1)
+        points = rng.normal(size=(60, 3))
+        weight = np.zeros((60, 3))
+        weight[:30, 1] = weight[30:, 2] = 1
+        a = 0.7
+        turn = np.array([[np.cos(a), -np.sin(a), 0], [np.sin(a), np.cos(a), 0], [0, 0, 1]])
+        after = points + (1, 2, 3)
+        after[30:] = points[30:] @ turn.T
+        out = rig.movement(points, after, weight, [-1, 0, 1])
+        np.testing.assert_allclose(out[1][:3, 3], (1, 2, 3), atol=1e-9)
+        np.testing.assert_allclose(out[0], out[1])
+        np.testing.assert_allclose(out[2][:3, :3], turn, atol=1e-9)
+        heads = np.zeros((3, 3))
+        np.testing.assert_allclose(rig.between(out, heads, [-1, 0, 1], 1.0), out, atol=1e-9)
+        np.testing.assert_allclose(rig.between(out, heads, [-1, 0, 1], 0.0), np.tile(np.eye(4), (3, 1, 1)), atol=1e-9)
+
     def test_density_leaves_seams_closed(self):
         """Refined or not, a retopo has the same open edges; awkward outlines refine too."""
         import bmesh

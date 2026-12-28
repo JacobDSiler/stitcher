@@ -640,6 +640,12 @@ class STITCHER_Simulation(bpy.types.PropertyGroup):
     follow: bpy.props.BoolProperty(
         name="3D Follows 2D", default=True,
         description="After a pattern is edited, simulate until the garment has settled into its new shape")
+    motion: bpy.props.EnumProperty(
+        name="Motion", default="AUTO", description="What Simulate Poses has the avatar do",
+        items=(("AUTO", "Automatic", "Its own animation if it has one, otherwise everyday poses"),
+               ("ANIMATION", "Its Animation", "Play the avatar's animation over the scene's frame range"),
+               ("POSES", "Everyday Poses", "Twelve poses: arms up, sitting, a step and so on"),
+               ("BOTH", "Both", "Its animation, then the everyday poses")))
     fall: bpy.props.BoolProperty(
         name="Allow Falling", default=False, description="Simulate even with no avatar or pins to hold the garment")
     gravity: bpy.props.FloatProperty(name="Gravity", default=1.0, min=-2, max=3)

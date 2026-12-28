@@ -4,6 +4,7 @@ from .reg import safe_register_classes, safe_unregister_classes
 from . import flat
 from .drawing import _seam_color_name, paired_segments
 from .properties import resolve_segment_ref, get_seam_points_for_loop
+from .operators import wear_test
 from .stitching import length_ratio
 
 
@@ -130,6 +131,12 @@ class STITCHER_PT_retopo(bpy.types.Panel):
             row.operator("stitcher.retopo_density_group", text="Paint Density", icon="BRUSH_DATA")
             row.operator("stitcher.retopo_auto_density", text="Auto Density", icon="LIGHT_AREA")
             layout.prop(scene, "stitcher_body", text="Avatar")
+            if scene.stitcher_body is not None and wear_test.rigs(scene):
+                layout.prop(scene.stitcher_sim, "motion")
+                if scene.stitcher_sim.motion != "POSES":
+                    row = layout.row(align=True)
+                    row.prop(scene, "frame_start", text="Start")
+                    row.prop(scene, "frame_end", text="End")
             row = layout.row(align=True)
             row.operator("stitcher.simulate_poses", text="Simulate Poses", icon="ARMATURE_DATA")
             row.operator("stitcher.retopo_deform_density", text="Quick Estimate")

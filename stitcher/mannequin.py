@@ -523,4 +523,8 @@ def make_way(points, body, cloth, wide=0.035, most=0.05):
         far = ((points[part, None] - cloth[None, spots]) ** 2).sum(-1)
         same = np.clip(way[part] @ facing.T * 2, 0, 1)  # not the arm's other side
         push[part] = (deep[spots] * 1.15 * np.exp(-far / (2 * wide ** 2)) * same).max(1)
-    return points - way * push[:, None]
+    # Never as far as the middle of a hand or an arm: it would come out the other side
+    thick = np.zeros(len(points))
+    for share in (0.25, 0.5, 0.75, 1.0):
+        thick = np.maximum(thick, -body.distance(points - way * (push * share)[:, None]))
+    return points - way * np.minimum(push, 0.7 * thick)[:, None]
