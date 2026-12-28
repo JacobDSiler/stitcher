@@ -138,6 +138,7 @@ class _Stage:
             nonlocal best
             body = self.read()
             off, near = _sits(cloth, body)
+            off += near > FAR  # nothing is sunk into a body that has walked away
             if best is None or off < best[3] - 0.001:
                 best = body, _painted(self.objects, self._counts()), near, off
 
