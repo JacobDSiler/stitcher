@@ -156,8 +156,8 @@ class Session:
                 self.body = drape.avatar_mesh(parts)
         if self.body is None and self.pinned is None and not self.settings.fall:
             raise Stop(
-                "Nothing to hang the garment on. Pick a body under Avatar, or make a "
-                f'vertex group called "{PIN}" for the points that should stay put')
+                "There is no body to hang the garment on. Under Simulation, press Woman or Man "
+                f'to add a mannequin that fits it (or give fixed points a vertex group called "{PIN}")')
         self.light = pieces.light_copy(self.mesh, self.distance, progress)
         if self.settings.keep_folds:
             self.cloth = self.light.cloth(True)
@@ -488,7 +488,8 @@ on itself. Drag the cloth with the mouse. Space or this button keeps the result,
             self.error = self.error or str(stop)
         self._leave(context)
         if self.error:
-            self.report({"ERROR"}, self.error)
+            # After an edit in 2D nobody asked for a simulation, so no pop-up
+            self.report({"WARNING" if self.settling else "ERROR"}, self.error)
         elif self.ending == "BACK":
             self.report({"INFO"}, "The garment is back as it was")
         elif session.frames and not self.settling:
@@ -673,6 +674,10 @@ class STITCHER_PT_simulate(bpy.types.Panel):
                          icon="HIDE_ON" if scene.stitcher_body.hide_get() else "HIDE_OFF")
         else:
             row.operator("stitcher.load_avatar", text="", icon="IMPORT")
+        row = layout.row(align=True)
+        row.enabled = not going
+        row.operator("stitcher.add_mannequin", text="Woman", icon="OUTLINER_OB_ARMATURE").figure = "WOMAN"
+        row.operator("stitcher.add_mannequin", text="Man", icon="OUTLINER_OB_ARMATURE").figure = "MAN"
         col = layout.column(align=True)
         sub = col.row()
         sub.enabled = not going

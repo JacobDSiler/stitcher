@@ -66,9 +66,10 @@ def fabric_table(obj):
     return np.column_stack([rows, np.arange(len(rows))])
 
 
-def world_points(obj):
+def world_points(obj, further=None):
+    """Where the vertices are in the world, or in the space ``further`` leads to."""
     co = flat._get(obj.data.vertices, "co", len(obj.data.vertices), 3, np.float32).astype(np.float64)
-    m = np.array(obj.matrix_world)
+    m = np.array(obj.matrix_world if further is None else further @ obj.matrix_world)
     return co @ m[:3, :3].T + m[:3, 3]
 
 
@@ -217,10 +218,13 @@ def with_partners(context, obj):
 
 def body_parts(scene):
     """World points and triangles of whatever the cloth should rest on."""
+    from .operators.deform_density import _world_mesh, is_garment
+
     body = scene.stitcher_body
+    if body is not None and is_garment(body):  # picked by mistake, before that was stopped
+        scene.stitcher_body = body = None
     if body is None:
         return None
-    from .operators.deform_density import _world_mesh
 
     objects = [body]
     if body.parent is not None:
@@ -252,17 +256,18 @@ def avatar_mesh(parts):
     return verts, np.concatenate([p.tris + b for p, b in zip(parts, base)])
 
 
-def add_avatar(context, name, parts):
-    """The avatar as one plain grey mesh, no skin or hair textures."""
-    verts, tris = avatar_mesh(parts)
+def body_mesh(name, verts, faces):
+    """A plain grey, smooth mesh. ``faces`` has a row of corners per face."""
+    faces = np.asarray(faces)
+    sides = faces.shape[1]
     me = bpy.data.meshes.new(name)
     me.vertices.add(len(verts))
-    me.vertices.foreach_set("co", verts.astype(np.float32).ravel())
-    me.loops.add(len(tris) * 3)
-    me.loops.foreach_set("vertex_index", tris.astype(np.int32).ravel())
-    me.polygons.add(len(tris))
-    me.polygons.foreach_set("loop_start", np.arange(0, len(tris) * 3, 3, dtype=np.int32))
-    me.polygons.foreach_set("use_smooth", np.ones(len(tris), bool))
+    me.vertices.foreach_set("co", np.asarray(verts).astype(np.float32).ravel())
+    me.loops.add(faces.size)
+    me.loops.foreach_set("vertex_index", faces.astype(np.int32).ravel())
+    me.polygons.add(len(faces))
+    me.polygons.foreach_set("loop_start", np.arange(0, faces.size, sides, dtype=np.int32))
+    me.polygons.foreach_set("use_smooth", np.ones(len(faces), bool))
     me.update(calc_edges=True)
     me.validate()
     clay = bpy.data.materials.get("Stitcher Avatar") or bpy.data.materials.new("Stitcher Avatar")
@@ -273,6 +278,12 @@ def add_avatar(context, name, parts):
         shader.inputs["Base Color"].default_value = (0.35, 0.35, 0.37, 1)
         shader.inputs["Roughness"].default_value = 0.8
     me.materials.append(clay)
+    return me
+
+
+def add_avatar(context, name, parts):
+    """The avatar as one plain grey mesh, no skin or hair textures."""
+    me = body_mesh(name, *avatar_mesh(parts))
     obj = bpy.data.objects.new(name, me)
     obj[BODY] = True
     context.collection.objects.link(obj)

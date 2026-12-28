@@ -16,6 +16,12 @@ from .. import deform as dfm
 FRONTS = {"-Y": (0.0, -1.0, 0.0), "+Y": (0.0, 1.0, 0.0), "+X": (1.0, 0.0, 0.0), "-X": (-1.0, 0.0, 0.0)}
 
 
+def is_garment(o):
+    """Patterns, or the retopo of some: nothing for cloth to rest on."""
+    return "stitcher_avatar" not in o and (
+        "md_layout_scale" in o or "stitcher_source" in o or bool(o.stitcher_md_project))
+
+
 def _world_mesh(ob, depsgraph, max_faces=0):
     """World-space vertices and triangles of an object, optionally decimated to ~max_faces."""
     tmp = None
@@ -219,7 +225,7 @@ def register():
     bpy.types.Scene.stitcher_body = bpy.props.PointerProperty(
         name="Avatar", type=bpy.types.Object,
         description="The body / avatar the garments were made on (any humanoid mesh, T- or A-pose)",
-        poll=lambda self, o: o.type == "MESH")
+        poll=lambda self, o: o.type == "MESH" and not is_garment(o))
 
 
 def unregister():

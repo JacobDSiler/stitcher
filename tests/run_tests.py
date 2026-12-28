@@ -928,6 +928,65 @@ def cylinder(radius, low, high, sides=32):
     return obj
 
 
+class Mannequin(Case):
+    def test_measurements_are_what_was_asked_for(self):
+        from stitcher import mannequin
+
+        for start in (mannequin.WOMAN, mannequin.MAN):
+            for change in ({}, {"height": 1.6, "bust": 1.05, "waist": 0.9, "hip": 1.1}):
+                body = mannequin.make(mannequin.replace(start, **change))
+                for name in mannequin.GIRTHS:
+                    self.assertAlmostEqual(body.tape(body.levels[name]), getattr(body.measures, name), delta=0.01)
+        points, quads = mannequin.surface(body, 0.012)
+        self.assertAlmostEqual(points[:, 2].max(), 1.6, delta=0.01)
+        self.assertAlmostEqual(points[:, 2].min(), 0, delta=0.006)
+        edges = np.sort(np.concatenate([quads[:, [i, (i + 1) % 4]] for i in range(4)]), 1)
+        self.assertGreaterEqual(np.unique(edges, axis=0, return_counts=True)[1].min(), 2)  # no holes
+        a, b, c = (points[quads[:, k]] for k in range(3))
+        self.assertGreater((np.cross(b - a, c - a) * a).sum(), 0)  # facing out
+
+    def test_fit_finds_the_pose_from_the_clothes(self):
+        from stitcher import mannequin
+
+        worn_by = mannequin.replace(mannequin.MAN, arm_angle=30.0, arm_forward=8.0, leg_angle=9.0, hip=1.05)
+        body = mannequin.make(worn_by)
+        points, _quads = mannequin.surface(body, 0.014)
+        points = points + mannequin._slope(body, points) * 0.012
+        arm = np.abs(points[:, 0]) - body.joint[0]
+        cloth = points[(points[:, 2] < body.top) & (points[:, 2] > 0.12) & (arm < 0.24)]  # sleeves and legs, no hands
+        found, back = mannequin.fit(cloth, mannequin.MAN)
+        self.assertAlmostEqual(found.arm_angle, 30, delta=5)
+        self.assertAlmostEqual(found.arm_forward, 8, delta=6)
+        self.assertAlmostEqual(found.leg_angle, 9, delta=2.5)
+        fitted = mannequin.make(found)
+        self.assertGreater(np.percentile(fitted.distance(cloth - (0, back, 0)), 3), -0.006)
+        skin, _quads = mannequin.surface(fitted, 0.014)
+        self.assertGreater(len(skin), 1000)
+
+    def test_buttons(self):
+        for o in list(self.scene.objects):
+            o.select_set(False)
+        bpy.context.view_layer.objects.active = None
+        self.assertEqual(bpy.ops.stitcher.add_mannequin(figure="MAN", height=1.9), {"FINISHED"})
+        body = self.scene.stitcher_body
+        self.assertAlmostEqual(co(body)[:, 2].max(), 1.9, delta=0.01)
+        self.assertFalse(body.hide_get())
+        self.assertEqual(bpy.ops.stitcher.add_mannequin(figure="WOMAN"), {"FINISHED"})
+        self.assertIs(self.scene.stitcher_body, body)  # replaced, not a second one
+        self.assertAlmostEqual(co(body)[:, 2].max(), 1.72, delta=0.01)
+
+    def test_a_garment_is_no_avatar(self):
+        path = fake_md.write_shirt(os.path.join(tempfile.mkdtemp(), "shirt.zprj"))
+        bpy.ops.stitcher.import_md("EXEC_DEFAULT", filepath=path)
+        shirt = bpy.context.view_layer.objects.active
+        self.scene.stitcher_body = shirt  # as an older file may have it
+        self.assertIsNone(drape.body_parts(self.scene))
+        self.assertIsNone(self.scene.stitcher_body)
+        self.assertEqual(bpy.ops.stitcher.add_mannequin(figure="WOMAN"), {"FINISHED"})
+        self.assertIs(bpy.context.view_layer.objects.active, shirt)
+        self.assertIsNotNone(drape.body_parts(self.scene))
+
+
 class RunningTools(Case):
     """Panel buttons work while a sewing tool runs, so its seams can go at any time."""
 

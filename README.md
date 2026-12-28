@@ -55,6 +55,8 @@ Points can't be added or removed yet, and a pattern can't be cut in two or drawn
 Press Simulate in the Stitcher tab. The garment drapes live with the fabric values from MD, on the
 avatar saved in the .zprj (loaded hidden; the eye button shows it) or on any mesh picked under Avatar.
 
+- No avatar in the file? Woman or Man adds a plain mannequin, posed and sized to fit the garment (also under
+  Add > Mesh). Its measurements are in the panel at the bottom left; it can be exported to MD as OBJ or FBX.
 - Drag the cloth with the mouse. Space keeps the result, Esc puts the garment back.
 - A garment from MD starts settled, so nothing moves until you pull it, reshape it or change its fabric.
   Move or swap the avatar, or change gravity, and the whole garment finds its own way again.
