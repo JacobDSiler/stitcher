@@ -928,6 +928,46 @@ def cylinder(radius, low, high, sides=32):
     return obj
 
 
+class RunningTools(Case):
+    """Panel buttons work while a sewing tool runs, so its seams can go at any time."""
+
+    def test_seams_changed_from_outside(self):
+        from stitcher.operators.modal_tool import ViewportTool, seams_now
+
+        class Tool(ViewportTool):
+            bl_label, starts, handled = "Tool", 0, 0
+
+            def __init__(self, scene):
+                self.changed, self.seams = False, seams_now(scene)
+                self.token = ViewportTool.running = object()
+
+            def on_start(self, context):
+                self.starts += 1
+
+            def _handle(self, context, event):
+                self.handled += 1
+                return {"RUNNING_MODAL"}
+
+        obj = grid("Sheet", 4, 4)
+        select(obj)
+        bpy.ops.stitcher.detect_boundaries()
+        ids = [s.segment_id for s in self.props.seam_segments]
+        tool = Tool(self.scene)
+        tool.modal(bpy.context, None)
+        self.assertEqual((tool.starts, tool.handled), (0, 1))
+        stitching.create_pair(self.scene, ids[:1], ids[1:2])
+        tool.modal(bpy.context, None)
+        self.assertEqual((tool.starts, tool.handled), (1, 2))  # starts afresh, once
+        tool.modal(bpy.context, None)
+        self.assertEqual((tool.starts, tool.handled), (1, 3))
+        newer = Tool(self.scene)  # started from the panel: the first gives way
+        self.assertIn("CANCELLED", tool.modal(bpy.context, None))
+        bpy.ops.stitcher.clear_boundaries()
+        self.assertIn("CANCELLED", newer.modal(bpy.context, None))
+        self.assertEqual(newer.handled, 0)
+        self.assertIsNone(ViewportTool.running)
+
+
 class SimulationCase(Case):
     def settings(self, **values):
         sim = self.scene.stitcher_sim

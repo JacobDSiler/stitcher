@@ -24,19 +24,35 @@ def has_target(context):
     return any(o.type == "MESH" for o in context.selected_objects)
 
 
+def seams_now(scene):
+    """What a tool may be holding on to: every segment and every sewing."""
+    return (
+        tuple(s.segment_id for s in scene.stitcher.seam_segments),
+        tuple((p.is_sewn, *(tuple(r.segment_id for r in g) for g in (p.group_a, p.group_b)))
+              for p in scene.sew_pairs),
+    )
+
+
 class ViewportTool:
     """Mix-in: subclasses fill in the ``on_`` methods they need.
 
     ``on_click`` and ``on_key`` return "FINISH" to end the tool; ``on_key``
     returns None for keys it does not use. Navigation, menus and panels keep
-    working while a tool runs.
+    working while a tool runs, so seams can be cleared, made or undone from
+    outside at any time: the tool then starts afresh, or ends.
     """
+
+    running = None  # the tool started last; an older one gives way to it
 
     def hint(self, context):
         return ""
 
     def on_start(self, context):
         pass
+
+    def has_work(self, context):
+        """Is there still something for this tool to work on?"""
+        return len(context.scene.stitcher.object_boundaries) > 0
 
     def on_move(self, context, view, event):
         pass
@@ -84,6 +100,8 @@ class ViewportTool:
         self.view = None
         sew_indicators.clear_live()
         self.on_start(context)
+        self.seams = seams_now(context.scene)
+        self.token = ViewportTool.running = object()
         context.window_manager.modal_handler_add(self)
         self._show_hint(context)
         return {"RUNNING_MODAL"}
@@ -96,6 +114,8 @@ class ViewportTool:
         drawing.redraw()
 
     def _stop(self, context):
+        if ViewportTool.running is self.token:
+            ViewportTool.running = None
         sew_indicators.clear_live()
         drawing.set_status(context, None)
         drawing.redraw()
@@ -117,8 +137,22 @@ class ViewportTool:
         return result
 
     def modal(self, context, event):
+        if ViewportTool.running is not self.token:  # another tool has taken over
+            return {"FINISHED", "PASS_THROUGH"} if self.changed else {"CANCELLED", "PASS_THROUGH"}
         if context.window is None:
             return self._stop(context)
+        if seams_now(context.scene) != self.seams:  # changed by a button, a script or undo
+            if not self.has_work(context):
+                return self._stop(context) | {"PASS_THROUGH"}
+            self.picker = Picker(context.scene)
+            sew_indicators.clear_live()
+            self.on_start(context)
+            self.seams = seams_now(context.scene)
+        result = self._handle(context, event)
+        self.seams = seams_now(context.scene)
+        return result
+
+    def _handle(self, context, event):
         if event.type in {"LEFT_SHIFT", "RIGHT_SHIFT"} and event.value == "RELEASE":
             self.on_shift_released(context)
             self._show_hint(context)

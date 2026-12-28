@@ -57,6 +57,9 @@ class STITCHER_OT_edit_sewing(ViewportTool, bpy.types.Operator):
         self.index = -1
         self.drag = None  # (segment id, stretch being drawn, dragging its start?)
 
+    def has_work(self, context):
+        return self.poll(context)
+
     def hint(self, context):
         if self.index < 0:
             return "Click a sewing"
