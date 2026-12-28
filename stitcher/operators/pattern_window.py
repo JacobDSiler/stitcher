@@ -65,13 +65,14 @@ class STITCHER_OT_pattern_window(bpy.types.Operator):
         before = {a.as_pointer() for a in screen.areas}
         region = next(r for r in view.regions if r.type == "WINDOW")
         with context.temp_override(area=view, region=region):
-            bpy.ops.screen.area_split(direction="VERTICAL", factor=0.5)
+            # Past the middle, the new area is the one on the right. The 3D view then stays
+            # the area it was, and its sidebar keeps the tab that was open
+            bpy.ops.screen.area_split(direction="VERTICAL", factor=0.501)
         new = next((a for a in screen.areas if a.as_pointer() not in before), None)
         if new is None:
             self.report({"WARNING"}, "There is no room to split this view")
             return {"CANCELLED"}
-        # 3D on the left and 2D on the right, as in MD
-        sheet = max((view, new), key=lambda a: a.x)
+        sheet = new  # 3D on the left and 2D on the right, as in MD
         sheet.ui_type = "UV"
         sheet.spaces.active.show_region_ui = False
         window = context.window
