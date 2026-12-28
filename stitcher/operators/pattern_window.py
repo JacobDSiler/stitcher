@@ -9,11 +9,18 @@ from bpy.props import BoolProperty
 from .. import drawing, flat
 from ..picking import view_under_mouse
 from ..reg import safe_register_classes, safe_unregister_classes
-from .modal_tool import TOOL_KEYS
+from .modal_tool import TOOL_KEYS, ViewportTool
 
 
 def _on_sheet(context):
     return flat.is_window(context.area) and context.mode == "OBJECT"
+
+
+def pattern_tool():
+    """Edit Pattern is running: clicks are its own."""
+    from ..drawing import pattern_window as sheet
+
+    return bool(sheet.tool)
 
 
 def _under(view):
@@ -110,7 +117,7 @@ class STITCHER_OT_pattern_frame(bpy.types.Operator):
 
 
 class STITCHER_OT_pattern_pick(bpy.types.Operator):
-    """Pick a pattern by clicking the garment"""
+    """Pick a pattern by clicking the garment. Shift picks several"""
 
     bl_idname = "stitcher.pattern_pick"
     bl_label = "Pick Pattern"
@@ -120,7 +127,9 @@ class STITCHER_OT_pattern_pick(bpy.types.Operator):
 
     @classmethod
     def poll(cls, context):
-        return context.mode == "OBJECT" and context.region_data is not None
+        return (context.mode == "OBJECT" and context.region_data is not None
+                and ViewportTool.running is None and not pattern_tool() and any(
+                    "md_layout_scale" in o for o in context.visible_objects if o.type == "MESH"))
 
     def invoke(self, context, event):
         from bpy_extras.view3d_utils import region_2d_to_origin_3d, region_2d_to_vector_3d
@@ -141,6 +150,9 @@ class STITCHER_OT_pattern_pick(bpy.types.Operator):
         at = np.nonzero((garment.tri_corner == corner).any(1))[0]
         if len(at):
             _choose(context, obj.name, int(garment.tri_owner[at[0]]), self.extend)
+        if self.extend:  # Blender would now deselect the garment
+            obj.select_set(True)
+            return {"FINISHED"}
         return {"PASS_THROUGH"}  # Blender's own selection still happens
 
 
@@ -371,6 +383,14 @@ def register():
         for k, v in properties.items():
             setattr(item.properties, k, v)
         _keys.append((keymap, item))
+
+    # In the 3D View a click picks a pattern with any of Blender's own tools. It is
+    # passed on, so selecting objects and dragging work as ever
+    in_3d = config.keymaps.new(name="3D View", space_type="VIEW_3D")
+    for shift in (False, True):
+        item = in_3d.keymap_items.new("stitcher.pattern_pick", "LEFTMOUSE", "PRESS", shift=shift)
+        item.properties.extend = shift
+        _keys.append((in_3d, item))
 
     add("stitcher.pattern_move", "LEFTMOUSE")
     add("stitcher.pattern_move", "LEFTMOUSE", shift=True)

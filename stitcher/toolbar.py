@@ -19,9 +19,6 @@ class STITCHER_TL_sewing(bpy.types.WorkSpaceTool):
     bl_widget = None
     bl_keymap = (
         *((f"stitcher.{name}", {"type": key, "value": "PRESS"}, None) for key, name in TOOL_KEYS.items()),
-        ("stitcher.pattern_pick", {"type": "LEFTMOUSE", "value": "PRESS"}, None),
-        ("stitcher.pattern_pick", {"type": "LEFTMOUSE", "value": "PRESS", "shift": True},
-         {"properties": [("extend", True)]}),
         ("view3d.select", {"type": "LEFTMOUSE", "value": "PRESS"}, {"properties": [("deselect_all", True)]}),
     )
 
