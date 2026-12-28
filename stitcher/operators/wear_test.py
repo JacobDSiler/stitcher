@@ -93,12 +93,12 @@ def _painted(objects, counts):
     return weight, [name for _rig, name in bones], parents, np.array(heads, float)
 
 
-FAR = 0.06  # a garment is worn if a tenth of it is nearer than this; skirts are wide
+FAR = 0.1  # a garment is worn if some of it, a waistband say, is nearer than this
 
 
 def _sits(cloth, body):
     """How badly cloth fits on a body: how much of it is sunk into it, or off it. Not how
-    far, or a wide skirt would drown out the sleeves. And how near its nearest tenth is."""
+    far, or a wide skirt would drown out the sleeves. And how near its nearest part is."""
     verts, tris = body
     tree = BVHTree.FromPolygons(verts.tolist(), tris.tolist())
     pick = cloth[np.random.default_rng(0).choice(len(cloth), min(4000, len(cloth)), replace=False)]
@@ -106,7 +106,7 @@ def _sits(cloth, body):
     for i, p in enumerate(pick.tolist()):
         place, normal, _row, away = tree.find_nearest(p)
         far[i] = away if (Vector(p) - place).dot(normal) >= 0 else -away
-    return (far < -0.004).mean() + 0.3 * (far > 0.03).mean(), float(np.percentile(np.abs(far), 10))
+    return (far < -0.004).mean() + 0.3 * (far > 0.03).mean(), float(np.percentile(np.abs(far), 2))
 
 
 class _Stage:
