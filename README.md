@@ -43,12 +43,16 @@ Marvelous Designer. Patterns are at true size, with their prints, seams and notc
 Press Z over the 2D window (Edit Pattern) or C (Curve).
 
 - Drag a point or an edge; in Curve, drag an edge to bend it. Lengths show while you drag.
+- Add a point with X and a click on an edge, or by double-clicking one; keep the button down to drag it on. It shows
+  the lengths on both sides and catches the middle. Delete takes points away: the edge runs straight past them.
+  What is sewn stays sewn, so a point where a sewing starts or ends stays too.
 - Hold Shift for a straight move, type digits for an exact distance in cm, Shift-click for several points.
 - "Matching Pieces" changes mirrored and identical pieces along with it, such as the other sleeve or a lining.
 - "3D Follows 2D" re-drapes the garment by itself. While Simulate runs, it follows as you drag.
 - Sewing, internal seams such as pockets, and the scale of the print are kept.
 
-Points can't be added or removed yet, and a pattern can't be cut in two or drawn from scratch there.
+A pattern can't be cut in two or drawn from scratch there yet, and a corner whose removal would change most of
+the pattern is refused.
 
 ## Simulation
 

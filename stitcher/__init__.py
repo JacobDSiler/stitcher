@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Stitcher",
     "author": "Serpe",
-    "version": (2, 18, 0),
+    "version": (2, 19, 0),
     "blender": (4, 0, 0),
     "location": "View3D > Sidebar > Stitcher",
     "description": "Detect and visualize boundary seams for mesh stitching (Marvelous Designer workflow). Stable UID identity model.",

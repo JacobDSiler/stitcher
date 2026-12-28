@@ -12,6 +12,8 @@ from dataclasses import dataclass, replace
 
 import numpy as np
 
+from . import linalg
+
 
 @dataclass(frozen=True)
 class Measures:
@@ -473,7 +475,7 @@ def fit(points, start, count=3500):
         r, damp = miss(q, arms), 1.0
         for _ in range(rounds):
             J = np.stack([(miss(q + e, arms) - r) / 0.05 for e in np.eye(len(q)) * 0.05], 1)
-            step = np.linalg.solve(J.T @ J + damp * np.eye(len(q)), -J.T @ r)
+            step = linalg.solve(J.T @ J + damp * np.eye(len(q)), -J.T @ r)
             new = np.clip(q + np.clip(step, -1, 1), -most / sigma, most / sigma)
             s = miss(new, arms)
             if s @ s < r @ r:

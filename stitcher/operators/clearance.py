@@ -20,6 +20,7 @@ import numpy as np
 from bpy.props import BoolProperty, FloatProperty, IntProperty
 from mathutils import Vector
 from mathutils.bvhtree import BVHTree
+from .. import linalg
 from ..reg import safe_register_classes, safe_unregister_classes
 
 
@@ -40,7 +41,7 @@ class _G:
         co = co.reshape(-1, 3)
         M = np.array(ob.matrix_world)
         self.M = M
-        self.Minv = np.linalg.inv(M)
+        self.Minv = linalg.inv(M)
         self.co = co @ M[:3, :3].T + M[:3, 3]
         e = np.empty(len(me.edges) * 2, np.int32)
         me.edges.foreach_get("vertices", e)

@@ -1249,6 +1249,58 @@ class Simulation(SimulationCase):
         self.assertLess(np.linalg.norm(out[:, 1:], axis=1).max(), 0.01 + 1e-9)
         self.assertGreater((out * skin).sum(1).min(), 0)  # each on its own side
 
+    def test_linear_algebra_takes_turns(self):
+        """Blender 4.0 crashes when two threads are in numpy's LAPACK at once."""
+        import re
+        import threading
+        from stitcher import linalg
+
+        root = os.path.dirname(linalg.__file__)
+        for folder, _dirs, files in os.walk(root):
+            for name in files:
+                if name.endswith(".py") and name != "linalg.py":
+                    with open(os.path.join(folder, name), encoding="utf-8") as file:
+                        self.assertIsNone(re.search(
+                            r"np\.(linalg\.(?!norm|LinAlgError)|polyfit|roots)", file.read()), name)
+        many = np.random.default_rng(0).random((4000, 3, 3)) + np.eye(3) * 3
+        want, worst, stop = np.linalg.inv(many), [0.0], []
+
+        def work():
+            while not stop:
+                worst[0] = max(worst[0], np.abs(linalg.inv(many) - want).max())
+
+        thread = threading.Thread(target=work)
+        thread.start()
+        try:
+            for _ in range(20000):
+                np.testing.assert_allclose(linalg.solve(np.eye(2) * 2, np.ones((2, 1))), 0.5)
+        finally:
+            stop.append(1)
+            thread.join()
+        self.assertLess(worst[0], 1e-12)
+
+    def test_a_button_or_the_mannequin_is_selected(self):
+        """Simulate knows which garment is meant, and does without a stored scale."""
+        self.settings(distance=20)
+        obj, _path = self.md(radius=100.0, low=-600.0)
+        button = next(o for o in obj.children if o.type == "MESH")
+        select(button)
+        self.assertIs(drape.meant(bpy.context), obj)
+        self.assertEqual(bpy.ops.stitcher.add_mannequin(figure="MAN"), {"FINISHED"})
+        select(button)
+        still = co(button)
+        self.assertEqual(bpy.ops.stitcher.simulate("EXEC_DEFAULT", frames=2), {"FINISHED"})
+        self.assertNotIn("md_layout_scale", button)
+        self.assertLess(np.abs(co(button) - still).max(), 0.01)
+        select(self.scene.stitcher_body)
+        self.assertIs(drape.meant(bpy.context), obj)
+        self.assertEqual(bpy.ops.stitcher.simulate("EXEC_DEFAULT", frames=2), {"FINISHED"})
+        scale = obj["md_layout_scale"]
+        del obj["md_layout_scale"]
+        select(obj)
+        self.assertEqual(bpy.ops.stitcher.simulate("EXEC_DEFAULT", frames=1), {"FINISHED"})
+        self.assertAlmostEqual(obj["md_layout_scale"] / scale, 1, 1)
+
     def rigged(self):
         """Our mannequin as somebody else's character: skinned to an armature with
         its own bone names, which walks off and lifts an arm."""
@@ -1508,6 +1560,139 @@ class Reshaping(SimulationCase):
         self.assertEqual(count, (len(obj.data.vertices), len(obj.data.polygons)))
         for pair in self.scene.sew_pairs:
             self.assertIsNotNone(stitching.oriented_groups(self.props, pair))
+
+    def spot(self, outline, x, y):
+        return outline.nearest(np.array((x, y)))[0]
+
+    def test_add_a_point(self):
+        """A point anywhere on an edge: the shape, the sewing and the 3D stay as they are."""
+        obj, g = self.shirt()
+        area = np.abs(reshape._signed(g.local[g.tris])).sum()
+        pairs = [[r.segment_id for r in (*p.group_a, *p.group_b)] for p in self.scene.sew_pairs]
+        low = drape.world_points(obj).min(0), drape.world_points(obj).max(0)
+        many = len(obj.data.vertices)
+        outline = reshape.Outline(g, 0, self.props)
+        n = len(outline.points[0])
+        g, place = reshape.add_point(self.scene, obj, g, outline, self.spot(outline, -0.0437, -0.2), False)
+        self.assertEqual(len(obj.data.vertices), many + 1)
+        np.testing.assert_allclose(g.local[place], (-0.0437, -0.2), atol=1e-4)
+        self.assertAlmostEqual(np.abs(reshape._signed(g.local[g.tris])).sum(), area, 6)
+        outline = reshape.Outline(g, 0, self.props)
+        self.assertEqual(len(outline.points[0]), n + 1)
+        self.assertIn(place, outline.runs[0][outline.points[0]])
+        self.assertEqual(pairs, [[r.segment_id for r in (*p.group_a, *p.group_b)] for p in self.scene.sew_pairs])
+        for pair in self.scene.sew_pairs:
+            self.assertIsNotNone(stitching.oriented_groups(self.props, pair))
+        np.testing.assert_allclose((drape.world_points(obj).min(0), drape.world_points(obj).max(0)), low, atol=1e-6)
+        # A place next to a vertex uses that vertex
+        corner = self.spot(outline, 0.1497, -0.2)
+        reshape.add_point(self.scene, obj, g, outline, corner, False)
+        self.assertEqual(len(obj.data.vertices), many + 1)
+        # Stored: read again from the mesh, it is still there
+        flat.forget()
+        g = flat.sheet(self.scene)[obj.name]
+        outline = reshape.Outline(g, 0, self.props)
+        self.assertEqual(len(outline.points[0]), n + 1)
+        # It moves by itself, its neighbours stay
+        k = self.corner(outline, -0.0437, -0.2)
+        edit = reshape.Edit(obj, g, outline, 0, outline.follow_points(0, {k}), False)
+        self.assertTrue(edit.move((0, -0.05)))
+        edit.keep(obj)
+        np.testing.assert_allclose(g.high[0] - g.low[0], (0.3, 0.45), atol=1e-4)
+        # and taken away again, the edge is straight
+        outline = reshape.Outline(g, 0, self.props)
+        k = int(np.argmin(outline.shape(0)[outline.points[0]][:, 1]))
+        self.assertEqual(reshape.remove_point(self.scene, obj, g, outline, 0, k, False), "GONE")
+        np.testing.assert_allclose(g.high[0] - g.low[0], (0.3, 0.4), atol=1e-4)
+        outline = reshape.Outline(g, 0, self.props)
+        self.assertEqual(len(outline.points[0]), n)
+        self.assertAlmostEqual(np.abs(reshape._signed(g.local[g.tris])).sum(), area, 5)
+
+    def test_points_split_segments(self):
+        """Segment Sewing starts and ends at points; what is sewn stays whole."""
+        obj, g = self.shirt()
+
+        def loose():
+            used = {r.segment_id for p in self.scene.sew_pairs for q in (p.group_a, p.group_b) for r in q}
+            return sum(s.segment_id not in used for s in self.props.seam_segments)
+
+        outline = reshape.Outline(g, 0, self.props)
+        sewn = {s.segment_id: len(s.vertices) for s in self.props.seam_segments}
+        before = loose()
+        ends = reshape._sewn_ends(self.scene, obj.name)
+        run = outline.runs[0]
+        for x, y in ((0, -0.2), (0, 0.2), (0.15, 0), (-0.15, 0)):
+            spot = self.spot(outline, x + 0.0031 * (y != 0), y + 0.0031 * (x != 0))
+            used = {r.segment_id for p in self.scene.sew_pairs for q in (p.group_a, p.group_b) for r in q}
+            here = {int(g.place_of[spot[0]]), int(g.place_of[spot[1]])}
+            if not any(here <= {v.vertex_index for v in s.vertices}
+                       for s in self.props.seam_segments if s.segment_id in used):
+                break
+        g, place = reshape.add_point(self.scene, obj, g, outline, spot, False)
+        self.assertEqual(loose(), before + 1)
+        outline = reshape.Outline(g, 0, self.props)
+        k = int(np.nonzero(outline.runs[0][outline.points[0]] == place)[0][0])
+        self.assertEqual(reshape.remove_point(self.scene, obj, g, outline, 0, k, False), "GONE")
+        self.assertEqual(loose(), before)
+        self.assertTrue(ends and len(run) and sewn)
+
+    def test_remove_a_corner(self):
+        """The border runs straight past a corner that is taken away; a sewn one stays."""
+        obj, g = self.shirt()
+        outline = reshape.Outline(g, 0, self.props)
+        ends = reshape._sewn_ends(self.scene, obj.name)
+        run, pts = outline.runs[0], outline.points[0]
+        k = next(k for k in range(len(pts)) if int(g.place_of[run[pts[k]]]) in ends)
+        self.assertEqual(reshape.remove_point(self.scene, obj, g, outline, 0, k, False), "SEWN")
+        self.scene.sew_pairs.clear()
+        obj, g = self.shirt()
+        self.scene.sew_pairs.clear()
+        from stitcher import detection
+        detection.rebuild_segments(self.scene)
+        area = np.abs(reshape._signed(g.local[g.tris[g.tri_owner == 0]])).sum()
+        outline = reshape.Outline(g, 0, self.props)
+        self.assertEqual(len(outline.points[0]), 4)
+        self.assertEqual(reshape.remove_point(
+            self.scene, obj, g, outline, 0, self.corner(outline, 0.15, 0.2), False), "GONE")
+        self.assertAlmostEqual(np.abs(reshape._signed(g.local[g.tris[g.tri_owner == 0]])).sum(), area / 2, 3)
+        outline = reshape.Outline(g, 0, self.props)
+        self.assertEqual(len(outline.points[0]), 3)
+        self.assertEqual(reshape.remove_point(self.scene, obj, g, outline, 0, 0, False), "FEW")
+        self.assertIsNotNone(reshape.get_worn(obj))  # the 3D still has to follow
+
+    def test_points_come_in_pairs(self):
+        """Pieces cut the same get and lose their points together, mirrored too."""
+        obj, g = self.shirt()
+        twins = reshape.matching(obj, g, 0)
+        self.assertTrue(twins)
+        other, mirrored = twins[0]
+        outline = reshape.Outline(g, 0, self.props)
+        n = len(reshape.Outline(g, other, self.props).points[0])
+        g, place = reshape.add_point(self.scene, obj, g, outline, self.spot(outline, -0.05, -0.2), True)
+        there = reshape.Outline(g, other, self.props)
+        self.assertEqual(len(there.points[0]), n + 1)
+        x = there.shape(0)[there.points[0]]
+        self.assertLess(np.linalg.norm(x - (0.05 if mirrored else -0.05, -0.2), axis=1).min(), 1e-3)
+        outline = reshape.Outline(g, 0, self.props)
+        k = int(np.nonzero(outline.runs[0][outline.points[0]] == place)[0][0])
+        self.assertEqual(reshape.remove_point(self.scene, obj, g, outline, 0, k, True), "GONE")
+        self.assertEqual(len(reshape.Outline(g, other, self.props).points[0]), n)
+
+    def test_undo_a_point_while_simulating(self):
+        obj, g = self.shirt()
+        outline = reshape.Outline(g, 0, self.props)
+        n, many = len(outline.points[0]), len(obj.data.vertices)
+        reshape.history.clear()
+        drape.running.add(obj.name)
+        try:
+            g, _place = reshape.add_point(self.scene, obj, g, outline, self.spot(outline, 0.043, -0.2), False)
+            self.assertEqual(len(obj.data.vertices), many)  # the simulation counts on them
+            self.assertEqual(len(reshape.Outline(g, 0, self.props).points[0]), n + 1)
+            self.assertEqual(reshape.take_back(self.scene), obj.name)
+        finally:
+            drape.running.discard(obj.name)
+            reshape.history.clear()
+        self.assertEqual(len(reshape.Outline(g, 0, self.props).points[0]), n)
 
     def test_matching_pieces_change_together(self):
         obj, g = self.shirt()

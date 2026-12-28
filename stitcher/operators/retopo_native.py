@@ -29,7 +29,7 @@ import math
 import bpy
 from bpy.props import BoolProperty, FloatProperty, IntProperty
 
-from .. import jobs
+from .. import jobs, linalg
 from ..reg import safe_register_classes, safe_unregister_classes
 from . import retopo_prep
 
@@ -210,7 +210,7 @@ def _pull_back(uv, tris, nu, nv):
             t = int(np.argmin(((cen - q) ** 2).sum(1)))
             M = np.array([B[t] - A[t], C[t] - A[t]]).T
             try:
-                su = np.linalg.solve(M, q - A[t])
+                su = linalg.solve(M, q - A[t])
             except np.linalg.LinAlgError:
                 su = np.array([1 / 3, 1 / 3])
             su = np.clip(su, 0, 1)
@@ -646,7 +646,7 @@ def build_retopo(A, density=None, edge_length=0.04, corner_angle=40.0, relax=12,
         C, owner = C[keep], owner[keep]
         cnt = t_cnt.copy()
         if len(C):
-            cnt = t_cnt - C.T @ np.linalg.lstsq(C @ C.T, C @ t_cnt, rcond=None)[0]
+            cnt = t_cnt - C.T @ linalg.lstsq(C @ C.T, C @ t_cnt, rcond=None)[0]
         # how far each segment is from the size it should have
         off = np.abs(np.log(np.maximum(cnt, 0.3) / t_cnt)) * (np.abs(cnt - t_cnt) > 2)
         if len(C) and off.max() > math.log(1.6):

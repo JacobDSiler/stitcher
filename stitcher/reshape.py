@@ -2,18 +2,20 @@
 
 The mesh keeps its points and triangles, so sewing, folds and picked points
 survive. Only the flat place of every point changes: the outline follows the
-hand, the inside follows the outline. ``WORN`` remembers the flat shape the
+hand, the inside follows the outline. A point added by hand may split an edge. ``WORN`` remembers the flat shape the
 3D cloth was last draped from, until a simulation has caught up.
 """
 
 import math
 
+import bpy
 import numpy as np
 
-from . import flat
+from . import flat, linalg
 from .cloth.pieces import _where, loops
 
 WORN = "stitcher_worn"  # corner attribute: the flat place before the edits, metres
+POINT = "stitcher_point"  # corner attribute: 1 where a point was added by hand, -1 taken away
 CORNER = math.radians(18)
 history = []  # edits made while the garment is being simulated
 
@@ -40,28 +42,34 @@ class Outline:
         # Sewing across the piece, such as where a pocket sits
         self.inner = np.setdiff1d(np.concatenate(inner), border) if inner else np.zeros(0, np.int64)
         self.runs, self.points = [], []  # places along each border; which of them are points
+        marks = marks_of(garment)
         for run in loops(e[first[times == 1]]):
             if len(run) < 4 or run[0] != run[-1]:
                 continue
             run = np.array(run[:-1])
             self.runs.append(run)
-            self.points.append(self._points(garment.local[run], np.isin(run, list(ends))))
+            self.points.append(self._points(garment.local[run], np.isin(run, list(ends)), marks[run]))
 
     @staticmethod
-    def _points(shape, marked):
+    def _points(shape, marked, marks):
         n = len(shape)
         before, after = shape - np.roll(shape, 1, 0), np.roll(shape, -1, 0) - shape
         turn = np.abs(np.arctan2(before[:, 0] * after[:, 1] - before[:, 1] * after[:, 0], (before * after).sum(1)))
-        out = np.nonzero((turn > CORNER) | marked)[0].tolist()
+        added = marks > 0.99
+        out = np.nonzero((turn > CORNER) & (marks > -0.99) | marked | added)[0].tolist()
         # Points almost on top of each other are one: the sharpest
         arc = np.concatenate([[0], np.cumsum(np.linalg.norm(after, axis=1))])
         kept = []
-        for k in sorted(out, key=lambda k: -turn[k]):
+        for k in sorted(out, key=lambda k: (not added[k], -turn[k])):
             if all(min(abs(arc[k] - arc[j]), arc[-1] - abs(arc[k] - arc[j])) > 0.004 for j in kept):
                 kept.append(k)
-        if len(kept) < 3:  # a round piece
-            start = kept[0] if kept else 0
-            kept = [int(np.searchsorted(arc, (arc[start] + arc[-1] * q / 4) % arc[-1])) % n for q in range(4)]
+        own = [k for k in kept if not added[k]]
+        if len(own) < 3:  # a round piece: quarters, unless one was taken away
+            start = own[0] if own else 0
+            for q in range(4):
+                k = int(np.searchsorted(arc, (arc[start] + arc[-1] * q / 4) % arc[-1])) % n
+                if marks[k] > -0.99 and all(min(abs(arc[k] - arc[j]), arc[-1] - abs(arc[k] - arc[j])) > 0.004 for j in kept):
+                    kept.append(k)
         return np.unique(kept)
 
     def shape(self, i):
@@ -109,6 +117,34 @@ class Outline:
         sharp = 1 / min(at, 1 - at)
         out[where] = (t / at) ** (at * sharp) * ((1 - t) / (1 - at)) ** ((1 - at) * sharp)
         return out
+
+    def find(self, place):
+        """Which point a place is: (border, number), or None."""
+        for i, (run, pts) in enumerate(zip(self.runs, self.points)):
+            at = np.nonzero(run[pts] == place)[0]
+            if len(at):
+                return i, int(at[0])
+        return None
+
+    def spot(self, i, k, share):
+        """A place anywhere along an edge: (place, next place, share between them)."""
+        at, arc = self._along(i, k)
+        j = int(np.clip(np.searchsorted(arc, share, "right") - 1, 0, len(at) - 2))
+        t = (share - arc[j]) / max(arc[j + 1] - arc[j], 1e-12)
+        return int(self.runs[i][at[j]]), int(self.runs[i][at[j + 1]]), float(np.clip(t, 0, 1))
+
+    def nearest(self, point):
+        """The spot of a border nearest to a local place, and how far that is."""
+        best = None
+        for run in self.runs:
+            a = self.garment.local[run]
+            along = np.roll(a, -1, 0) - a
+            t = np.clip(((point - a) * along).sum(1) / np.maximum((along ** 2).sum(1), 1e-15), 0, 1)
+            far = np.linalg.norm(point - a - along * t[:, None], axis=1)
+            j = int(far.argmin())
+            if best is None or far[j] < best[1]:
+                best = (int(run[j]), int(run[(j + 1) % len(run)]), float(t[j])), float(far[j])
+        return best
 
     def _along(self, i, k):
         pts, n = self.points[i], len(self.runs[i])
@@ -344,6 +380,8 @@ class Record:
         self.local = start + garment.centre[garment.owner]
         me = obj.data
         self.fabric = _uv(me, "Fabric")
+        self.marks = _stored_marks(obj)
+        self.seams = [(p.loop_id, p.uid) for p in bpy.context.scene.stitcher.seam_points if p.object_name == obj.name]
 
 
 def take_back(scene):
@@ -357,8 +395,14 @@ def take_back(scene):
         g.local = record.local - g.centre[g.owner]
         changed = np.unique(g.owner[np.abs(g.local - old).max(1) > 1e-9]).tolist()
         write(obj, g, old, g.local, record.fabric)
-        g.recut(changed, None)
-        g.settle(obj, changed)
+        if np.any(_stored_marks(obj) != record.marks):
+            _store_marks(obj, record.marks)
+            g.marks = None
+            _seam_points(scene, obj, record.seams)
+        if changed:
+            g.recut(changed, None)
+            g.settle(obj, changed)
+        flat.touch()
         return record.name
     return None
 
@@ -370,6 +414,231 @@ def _uv(me, name):
     out = np.empty(len(me.loops) * 2, np.float32)
     layer.data.foreach_get("uv", out)
     return out.reshape(-1, 2).astype(np.float64)
+
+
+# -- points added and taken away by hand ---------------------------------
+
+
+def _stored_marks(obj):
+    layer = obj.data.attributes.get(POINT)
+    out = np.zeros(len(obj.data.loops), np.float32)
+    if layer is not None and len(layer.data) == len(out):
+        layer.data.foreach_get("value", out)
+    return out
+
+
+def _store_marks(obj, value):
+    me = obj.data
+    layer = me.attributes.get(POINT)
+    if layer is None:
+        layer = me.attributes.new(POINT, "FLOAT", "CORNER")
+    layer.data.foreach_set("value", value.astype(np.float32))
+
+
+def marks_of(garment):
+    """Per place: 1 for an added point, -1 for one taken away, 0 to go by the shape."""
+    if garment.marks is None:
+        garment.marks = np.zeros(len(garment.owner))
+        obj = bpy.data.objects.get(garment.name)
+        if obj is not None and POINT in obj.data.attributes:
+            garment.marks[garment.corners] = _stored_marks(obj)
+    return garment.marks
+
+
+def _mark(obj, garment, places, value):
+    marks_of(garment)[places] = value
+    stored = _stored_marks(obj)
+    stored[np.isin(garment.corners, places)] = value
+    _store_marks(obj, stored)
+
+
+def _seam_points(scene, obj, wanted):
+    """Segment points of a garment, as (outline, uid): sewing starts at them."""
+    from . import detection, properties
+
+    props = scene.stitcher
+    if obj.name not in properties.tracked_names(props):
+        return
+    for n in reversed(range(len(props.seam_points))):
+        if props.seam_points[n].object_name == obj.name:
+            props.seam_points.remove(n)
+    where = {v.uid: (loop.loop_id, v) for b in props.object_boundaries if b.object_name == obj.name
+             for loop in b.loops for v in loop.vertices}
+    for _loop, uid in wanted:
+        if uid in where:
+            detection.add_point(props, obj.name, *where[uid])
+    detection.rebuild_segments(scene)
+
+
+def _change_seam_points(scene, obj, vertices, add):
+    """Segments begin and end where the pattern has points. What is sewn stays sewn."""
+    from . import identity
+
+    uids = identity.read_uids(obj)
+    if uids is None:
+        return
+    mine = {int(uids[v]) for v in vertices}
+    now = {p.uid: p.loop_id for p in scene.stitcher.seam_points if p.object_name == obj.name}
+    if add:
+        now.update({u: 0 for u in mine if u not in now})
+    else:
+        now = {u: k for u, k in now.items() if u not in mine}
+    _seam_points(scene, obj, [(k, u) for u, k in now.items()])
+
+
+def add_point(scene, obj, garment, outline, spot, match=True):
+    """A new point on the border at ``spot`` (see Outline.spot), and on the pieces cut
+    the same. The mesh gets a new vertex there, unless there is one within reach or the
+    garment is being simulated. Returns the garment as it is then, and the new place."""
+    from . import identity, outline as lines
+
+    def local(s):
+        return garment.local[s[0]] * (1 - s[2]) + garment.local[s[1]] * s[2]
+
+    spots = [(outline.pattern, spot)]
+    for p, mirrored in matching(obj, garment, outline.pattern, outline) if match else ():
+        there, far = Outline(garment, p).nearest(local(spot) * ((-1, 1) if mirrored else (1, 1)))
+        if far < 0.004:
+            spots.append((p, there))
+    live = obj.name in drape_running()
+    if live:
+        history.append(Record(obj, garment, garment.local.copy()))
+    # In a fine, heavy mesh the nearest vertex is near enough, and seconds faster
+    fine = 0.003 if len(obj.data.vertices) > 100000 else 0.0015
+    ready, splits = [], {}  # (pattern, vertex); (vertex, vertex) -> (share, patterns)
+    for p, (a, b, t) in spots:
+        long = float(np.linalg.norm(garment.local[a] - garment.local[b]))
+        near = min(t, 1 - t)
+        if live or near * long < fine or near < 0.05:
+            ready.append((p, int(garment.place_of[a if t < 0.5 else b])))
+            continue
+        u, v = int(garment.place_of[a]), int(garment.place_of[b])
+        if (v, u) in splits:  # the other side of a joined seam
+            splits[(v, u)][1].append(p)
+        else:
+            splits.setdefault((u, v), (t, []))[1].append(p)
+    if splits:
+        identity.ensure_uids(scene, [obj])
+        uids = identity.read_uids(obj)
+        known = {p: int(uids[v]) for p, v in ready}
+        made = lines.split_edges(scene, obj, {
+            (int(uids[u]), int(uids[v])): [t] for (u, v), (t, _p) in splits.items()})
+        index = identity.index_map(obj)
+        fresh = [index[new] for run in made.values() for new in run]
+        ready = [(p, index[u]) for p, u in known.items()]
+        for (u, v), (_t, patterns) in splits.items():
+            ready += [(p, index[made[(int(uids[u]), int(uids[v]))][0]]) for p in patterns]
+        # Blender gave the new corners something in between their neighbours'
+        stored = _stored_marks(obj)
+        stored[np.isin(flat._get(obj.data.loops, "vertex_index", len(obj.data.loops)), fresh)] = 0
+        _store_marks(obj, stored)
+        garment = flat.sheet(scene)[obj.name]
+    first = None
+    for p, vertex in ready:
+        places = np.nonzero((garment.place_of == vertex) & (garment.owner == p))[0]
+        _mark(obj, garment, places, 1)
+        if p == outline.pattern:
+            first = int(places[0])
+    _change_seam_points(scene, obj, [v for _p, v in ready], True)
+    flat.stamp(obj, garment)
+    flat.touch()
+    return garment, first
+
+
+def _sewn_ends(scene, name):
+    """Vertices where a sewing starts or ends."""
+    used = {r.segment_id for p in scene.sew_pairs for g in (p.group_a, p.group_b) for r in g}
+    return {seg.vertices[k].vertex_index for seg in scene.stitcher.seam_segments
+            if seg.object_name == name and seg.segment_id in used and len(seg.vertices) for k in (0, -1)}
+
+
+def _open_corners(scene, obj, garment, corners):
+    """A corner cut by a single triangle would be squashed flat with the corner. Another
+    vertex on the triangle's inner edge gives it room. True if the mesh changed."""
+    from . import identity, outline as lines
+
+    splits = {}
+    identity.ensure_uids(scene, [obj])
+    uids = identity.read_uids(obj)
+    for pattern, place in corners:
+        t = garment.tris[garment.tri_owner == pattern]
+        t = t[(t == place).any(1)]
+        if len(t) == 1:
+            a, b = (int(uids[garment.place_of[p]]) for p in t[0] if p != place)
+            if (b, a) not in splits:
+                splits[(a, b)] = [0.5]
+    if splits:
+        lines.split_edges(scene, obj, splits)
+    return bool(splits)
+
+
+def remove_point(scene, obj, garment, outline, i, k, match=True):
+    """Take a point away: the border runs straight from the point before to the one
+    after. A point on a smooth curve just goes. Returns "GONE", or why not: "FEW" points
+    would be left, it would "FOLD", or it is "SEWN": then it is on the straight line,
+    but stays, as a sewing ends there. The garment may be read anew: ask flat.sheet."""
+    pts, run = outline.points[i], outline.runs[i]
+    n = len(pts)
+    if n <= 3:
+        return "FEW"
+    here = garment.local[run]
+    a, c, b = here[pts[k - 1]], here[pts[k]], here[pts[(k + 1) % n]]
+    before, after = outline.length(i, (k - 1) % n), outline.length(i, k)
+    goal = a + (b - a) * before / max(before + after, 1e-12)
+    # Is it a corner, or does the border bend there no more than next to it?
+    step = np.roll(here, -1, 0) - here
+    back = np.roll(step, 1, 0)
+    turn = np.abs(np.arctan2(back[:, 0] * step[:, 1] - back[:, 1] * step[:, 0], (back * step).sum(1)))
+    around = turn[(pts[k] + np.array([-3, -2, 2, 3])) % len(run)]
+    corner = turn[pts[k]] > max(math.radians(1), 2.5 * float(np.median(around)))
+
+    # The same point on the pieces cut the same
+    twins = []
+    for p, mirrored in matching(obj, garment, outline.pattern, outline) if match else ():
+        other, there = Outline(garment, p, scene.stitcher), c * ((-1, 1) if mirrored else (1, 1))
+        far = [(float(np.linalg.norm(garment.local[r[q]] - there, axis=1).min()), m,
+                int(np.linalg.norm(garment.local[r[q]] - there, axis=1).argmin()))
+               for m, (r, q) in enumerate(zip(other.runs, other.points))]
+        if far and min(far)[0] < 0.004:
+            twins.append((other, *min(far)[1:]))
+
+    if corner and np.linalg.norm(goal - c) > 1e-5:
+        place = int(run[pts[k]])
+        at = [(outline.pattern, place)] + [(o.pattern, int(o.runs[m][o.points[m][q]])) for o, m, q in twins]
+        if obj.name not in drape_running() and _open_corners(scene, obj, garment, at):
+            garment = flat.sheet(scene)[obj.name]
+            outline = Outline(garment, outline.pattern, scene.stitcher)
+            twins = [(Outline(garment, o.pattern, scene.stitcher), p) for (o, _m, _q), (_o, p) in zip(twins, at[1:])]
+            twins = [(o, *found) for o, p in twins if (found := o.find(p))]
+            i, k = outline.find(place)
+        edit = Edit(obj, garment, outline, i, outline.follow_points(i, {k}), match)
+        if not edit.move(goal - c):
+            edit.undo()
+            return "FOLD"
+        edit.keep(obj)
+    elif obj.name in drape_running():
+        history.append(Record(obj, garment, garment.local.copy()))
+
+    sewn, answer, gone = _sewn_ends(scene, obj.name), "GONE", []
+    for o, border, at in [(outline, i, k), *twins]:
+        r, q = o.runs[border], o.points[border]
+        # This one, and what was hidden behind it: a corner is often several places
+        first, last = int(q[at - 1]), int(q[(at + 1) % len(q)])
+        between = r[np.arange(first + 1, last + (len(r) if last <= first else 0)) % len(r)]
+        place = int(r[q[at]])
+        if int(garment.place_of[place]) in sewn:
+            if o is outline:
+                answer = "SEWN"
+            continue
+        near = np.linalg.norm(garment.local[between] - garment.local[place], axis=1) < 0.02
+        hidden = between[near & (marks_of(garment)[between] < 0.99)]
+        _mark(obj, garment, np.union1d(hidden, [place]), -1)
+        gone += garment.place_of[np.union1d(hidden, [place])].tolist()
+    if gone:
+        _change_seam_points(scene, obj, gone, False)
+    flat.stamp(obj, garment)
+    flat.touch()
+    return answer
 
 
 class _Print:
@@ -385,7 +654,7 @@ class _Print:
             mine = np.unique(garment.tri_corner[garment.tri_owner == p])
             place = garment.local[corners[mine]]
             a = np.column_stack([place, np.ones(len(place))])
-            fit = np.linalg.lstsq(a, self.uv[mine], rcond=None)[0]
+            fit = linalg.lstsq(a, self.uv[mine], rcond=None)[0]
             self.parts.append((mine, place, fit[:2]))
 
     def at(self, local):
@@ -408,7 +677,7 @@ def remember(obj):
     me = obj.data
     if WORN in me.attributes:
         return
-    uv = _uv(me, flat.layer_name(obj)) * obj["md_layout_scale"]
+    uv = _uv(me, flat.layer_name(obj)) * flat.scale_of(obj)
     set_worn(obj, uv)
 
 
@@ -460,7 +729,7 @@ def write(obj, garment, old, new, fabric):
     moved = new - old
     name = flat.layer_name(obj)
     uv = _uv(me, name)
-    uv += moved[corners] / obj["md_layout_scale"]
+    uv += moved[corners] / flat.scale_of(obj)
     me.uv_layers[name].data.foreach_set("uv", uv.astype(np.float32).ravel())
     if fabric is not None:
         me.uv_layers["Fabric"].data.foreach_set("uv", fabric.astype(np.float32).ravel())
@@ -482,7 +751,8 @@ def prepare(obj):
     from . import drape
 
     me = obj.data
-    if "md_pattern" in me.attributes and "md_layout_scale" in obj or flat.PATTERN in me.uv_layers:
+    if "md_pattern" in me.attributes or flat.PATTERN in me.uv_layers:
+        flat.scale_of(obj)
         return
     try:
         drape.lay_flat(obj)

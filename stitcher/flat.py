@@ -67,6 +67,32 @@ def _get(collection, name, count, width=1, kind=np.int32):
     return out.reshape(-1, width) if width > 1 else out
 
 
+def _as_big(me, uv, corner, tris):
+    """What makes a UV map as big as the cloth itself."""
+    co = _get(me.vertices, "co", len(me.vertices), 3, np.float32)
+    a, b, c = (co[corner[tris[:, k]]] for k in range(3))
+    world = np.linalg.norm(np.cross(b - a, c - a), axis=1).sum()
+    u, v = uv[tris[:, 1]] - uv[tris[:, 0]], uv[tris[:, 2]] - uv[tris[:, 0]]
+    on_uv = np.abs(u[:, 0] * v[:, 1] - u[:, 1] * v[:, 0]).sum()
+    return math.sqrt(world / on_uv) if on_uv > 0 else 1.0
+
+
+def scale_of(obj):
+    """Metres per unit of the flat pattern's UV map. Worked out once if it is missing."""
+    if "md_layout_scale" not in obj:
+        me = obj.data
+        name = layer_name(obj)
+        if name == PATTERN:
+            obj["md_layout_scale"] = 1.0
+        else:
+            uv = _get(me.uv_layers[name].data, "uv", len(me.loops), 2, np.float32).astype(np.float64)
+            me.calc_loop_triangles()
+            obj["md_layout_scale"] = float(_as_big(
+                me, uv, _get(me.loops, "vertex_index", len(me.loops)),
+                _get(me.loop_triangles, "loops", len(me.loop_triangles), 3)))
+    return obj["md_layout_scale"]
+
+
 class FlatGarment:
     def __init__(self, obj):
         from .operators.retopo_prep import weld_ids
@@ -89,15 +115,7 @@ class FlatGarment:
             first = np.cumsum(total) - total
             face = np.unique(piece[corner[first]], return_inverse=True)[1]
         pattern = np.repeat(face, total)
-        if "md_layout_scale" in obj:
-            uv *= obj["md_layout_scale"]
-        else:  # as big as the cloth itself
-            co = _get(me.vertices, "co", nv, 3, np.float32)
-            a, b, c = (co[corner[tris[:, k]]] for k in range(3))
-            world = np.linalg.norm(np.cross(b - a, c - a), axis=1).sum()
-            u, v = uv[tris[:, 1]] - uv[tris[:, 0]], uv[tris[:, 2]] - uv[tris[:, 0]]
-            on_uv = np.abs(u[:, 0] * v[:, 1] - u[:, 1] * v[:, 0]).sum()
-            uv *= math.sqrt(world / on_uv) if on_uv > 0 else 1.0
+        uv *= obj["md_layout_scale"] if "md_layout_scale" in obj else _as_big(me, uv, corner, tris)
 
         # A joined vertex has one place on each of its patterns
         first = np.zeros(nv, np.int64)
@@ -136,6 +154,7 @@ class FlatGarment:
         self.unit = 1.0
         self.shape = np.zeros(self.count, np.int64)  # goes up when a pattern is reshaped
         self.print = None  # fabric places per corner, while a pattern is being reshaped
+        self.marks = None  # points added and taken away by hand; reshape.py reads them
         self.read_places(obj)
 
     # -- placement -------------------------------------------------------
@@ -260,7 +279,7 @@ class FlatGarment:
         """The pattern under a sheet point, or None."""
         turn, shift = self.matrices()
         for p in sorted(np.nonzero(self.used)[0].tolist(), key=lambda p: (p in self.hidden, -p)):
-            local = np.linalg.solve(turn[p], np.asarray(point) - shift[p])
+            local = (np.asarray(point) - shift[p]) @ turn[p] * self.unit ** 2  # a turn, scaled
             half = (self.high[p] - self.low[p]) / 2
             if (np.abs(local) > half + 1e-9).any():
                 continue

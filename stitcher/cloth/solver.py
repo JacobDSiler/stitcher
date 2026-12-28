@@ -9,6 +9,8 @@ do them in bulk.
 import numpy as np
 from mathutils.bvhtree import BVHTree
 
+from .. import linalg
+
 GRAVITY = 9.81
 FRAME = 1 / 30
 HOLD = 0.03  # how far cloth can stray before the drape it came with is lost, metres
@@ -108,7 +110,7 @@ class Cloth:
         good = area > 1e-9
         self.kept = good
         self.corners, self.fabric, self.area = tris[good], fabric[good], area[good]
-        self.inverse = np.linalg.inv(edges[good])
+        self.inverse = linalg.inv(edges[good])
         self.rest = np.tile((1.0, 1.0, 0.0), (len(self.corners), 1))
         self.plain = self.fabric.copy()
         self._weigh()
@@ -239,7 +241,7 @@ class Cloth:
         det = edges[:, 0, 0] * edges[:, 1, 1] - edges[:, 0, 1] * edges[:, 1, 0]
         old = self.inverse[:, 0, 0] * self.inverse[:, 1, 1] - self.inverse[:, 0, 1] * self.inverse[:, 1, 0]
         good = (det * old > 0) & (np.abs(det) > 2e-9)  # turned over or gone: keep the old one
-        self.inverse[good] = np.linalg.inv(edges[good])
+        self.inverse[good] = linalg.inv(edges[good])
         self.area[good] = np.abs(det[good]) / 2
         self.flat = flat
         self._weigh()

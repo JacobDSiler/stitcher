@@ -7,7 +7,7 @@ it has one, and each bone's movement is read back from the points it carries.
 
 import numpy as np
 
-from .. import deform
+from .. import deform, linalg
 
 LIMBS = "upperarm", "forearm", "hand", "thigh", "shin", "foot"
 
@@ -93,8 +93,8 @@ def movement(before, after, weight, parents):
             continue
         w, p, q = w[on] / w[on].sum(), before[on], after[on]
         a, c = w @ p, w @ q
-        u, _s, vt = np.linalg.svd((p - a).T @ ((q - c) * w[:, None]))
-        flip = np.diag([1.0, 1.0, np.sign(np.linalg.det(vt.T @ u.T)) or 1.0])
+        u, _s, vt = linalg.svd((p - a).T @ ((q - c) * w[:, None]))
+        flip = np.diag([1.0, 1.0, np.sign(linalg.det(vt.T @ u.T)) or 1.0])
         out[b, :3, :3] = vt.T @ flip @ u.T
         out[b, :3, 3] = c - out[b, :3, :3] @ a
     # A bone without points goes along with its neighbour. Often that is the pelvis,
@@ -116,7 +116,7 @@ def _part(turn, share):
     if angle < 1e-7:
         return np.eye(3)
     if angle > np.pi - 1e-3:
-        values, vectors = np.linalg.eigh((turn + turn.T) / 2)
+        values, vectors = linalg.eigh((turn + turn.T) / 2)
         axis = vectors[:, int(np.argmax(values))]
     else:
         axis = np.array([turn[2, 1] - turn[1, 2], turn[0, 2] - turn[2, 0], turn[1, 0] - turn[0, 1]])

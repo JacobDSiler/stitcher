@@ -10,6 +10,7 @@ on the texture stay squares on the garment. Texel density per pattern is kept.
 """
 import bpy
 from bpy.props import BoolProperty, FloatProperty, IntProperty
+from .. import linalg
 from ..reg import safe_register_classes, safe_unregister_classes
 
 
@@ -162,7 +163,7 @@ def stretch_stats(P3, U, tris):
     inv[ok, 0, 1] = -dU[ok, 0, 1] / det[ok]
     inv[ok, 1, 0] = -dU[ok, 1, 0] / det[ok]
     J = np.einsum("mab,mbc->mac", dP, inv)
-    sv = np.linalg.svd(J[ok], compute_uv=False)
+    sv = linalg.svd(J[ok], compute_uv=False)
     return sv[:, 0] / np.maximum(sv[:, 1], 1e-12), np.sqrt(sv[:, 0] * sv[:, 1])
 
 

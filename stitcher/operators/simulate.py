@@ -79,7 +79,7 @@ class Session:
 
     @staticmethod
     def _layout(obj):
-        return reshape._uv(obj.data, reshape.flat.layer_name(obj)) * obj["md_layout_scale"]
+        return reshape._uv(obj.data, reshape.flat.layer_name(obj)) * reshape.flat.scale_of(obj)
 
     def recut(self, corners):
         """A pattern is being reshaped: the flat place of every corner, now."""
@@ -286,7 +286,7 @@ on itself. Drag the cloth with the mouse. Space or this button keeps the result,
 
     @classmethod
     def poll(cls, context):
-        obj = context.active_object
+        obj = drape.meant(context)
         if cls.active is not None:
             return True
         return (context.mode == "OBJECT" and obj is not None and obj.type == "MESH" and not drape.running
@@ -295,7 +295,7 @@ on itself. Drag the cloth with the mouse. Space or this button keeps the result,
     def execute(self, context):
         """From a script: simulate a number of frames, then stop."""
         try:
-            session = Session(context, context.active_object)
+            session = Session(context, drape.meant(context))
             session.prepare()
             for _ in range(self.frames):
                 session.step()
@@ -318,7 +318,7 @@ on itself. Drag the cloth with the mouse. Space or this button keeps the result,
         if bpy.app.background or context.window is None:
             return self.execute(context)
         try:
-            self.session = Session(context, context.active_object)
+            self.session = Session(context, drape.meant(context))
         except ValueError as error:
             self.report({"ERROR"}, str(error))
             return {"CANCELLED"}
@@ -662,7 +662,7 @@ class STITCHER_PT_simulate(bpy.types.Panel):
 
     @classmethod
     def poll(cls, context):
-        obj = context.active_object
+        obj = drape.meant(context)
         return STITCHER_OT_simulate.active is not None or (
             obj is not None and obj.type == "MESH" and "stitcher_source" not in obj and drape.BODY not in obj)
 

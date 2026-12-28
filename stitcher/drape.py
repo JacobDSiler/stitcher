@@ -73,6 +73,21 @@ def world_points(obj, further=None):
     return co @ m[:3, :3].T + m[:3, 3]
 
 
+def meant(context):
+    """The mesh the user has in mind: the garment, also when one of its buttons is
+    selected; or the only garment there is, when the avatar or nothing is."""
+    obj = context.active_object
+    above = obj
+    while above is not None:
+        if above.type == "MESH" and flat.is_garment(above):
+            return above
+        above = above.parent
+    if obj is None or obj.type != "MESH" or BODY in obj or obj is context.scene.stitcher_body:
+        garments = [o for o in context.visible_objects if o.type == "MESH" and "md_layout_scale" in o]
+        return garments[0] if len(garments) == 1 else None
+    return obj
+
+
 def lay_flat(obj):
     """Give patterns drawn in Blender their flat shape, before they are draped.
 
@@ -82,6 +97,7 @@ def lay_flat(obj):
 
     me = obj.data
     if "md_pattern" in me.attributes or flat.PATTERN in me.uv_layers:
+        flat.scale_of(obj)
         return
     x = world_points(obj)
     ends = flat._get(me.edges, "vertices", len(me.edges), 2)
@@ -98,6 +114,7 @@ def lay_flat(obj):
         size = np.abs(points).max()
         if long < 1e-12 or np.abs(points @ (n / long)).max() > 0.01 * size:
             if len(me.uv_layers):
+                flat.scale_of(obj)
                 return  # its UV map is the pattern
             raise ValueError(f"{obj.name} is neither flat nor unwrapped, so its pattern shape is unknown")
         n /= long

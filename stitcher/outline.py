@@ -205,6 +205,17 @@ def _split_edges(scene, obj, splits):
     return created
 
 
+def split_edges(scene, obj, splits):
+    """``_split_edges``, with the stored outlines and seams brought up to date."""
+    if obj.data.users > 1:
+        obj.data = obj.data.copy()
+    created = _split_edges(scene, obj, splits)
+    if obj.name in properties.tracked_names(scene.stitcher):
+        detection.store_loops(scene, [obj])
+        properties.refresh_object_caches(scene.stitcher, obj)
+    return created
+
+
 def materialize(context, stretches):
     """Give every stretch real end vertices, splitting edges where needed.
 
@@ -244,13 +255,8 @@ def materialize(context, stretches):
                 pair = (o.uids[i], o.uids[(i + 1) % o.count])
                 splits[pair] = sorted(fractions)
                 where[pair] = (key, i)
-        obj = bpy.data.objects[name]
-        if obj.data.users > 1:
-            obj.data = obj.data.copy()
-        for pair, uids in _split_edges(scene, obj, splits).items():
+        for pair, uids in split_edges(scene, bpy.data.objects[name], splits).items():
             new[where[pair]] = list(zip(splits[pair], uids))
-        detection.store_loops(scene, [obj])
-        properties.refresh_object_caches(scene.stitcher, obj)
 
     result = []
     for s, (start, end) in zip(stretches, ends):

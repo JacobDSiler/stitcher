@@ -1,11 +1,12 @@
 """Edit Pattern: change the shape of the patterns in the 2D window."""
 
 import math
+import time
 
 import bpy
 import numpy as np
 
-from .. import drawing, flat, reshape
+from .. import drape, drawing, flat, reshape
 from ..drawing import pattern_window as sheet
 from ..picking import view_under_mouse
 from ..reg import safe_register_classes, safe_unregister_classes
@@ -37,6 +38,7 @@ def follow(context, name):
 
 class STITCHER_OT_edit_pattern(bpy.types.Operator):
     """Change the shape of a pattern: drag its points and edges, or bend its edges.
+Click an edge with X to add a point, press Delete to take one away.
 The garment follows. Shift picks several points, digits set an exact distance"""
 
     bl_idname = "stitcher.edit_pattern"
@@ -44,7 +46,8 @@ The garment follows. Shift picks several points, digits set an exact distance"""
 
     mode: bpy.props.EnumProperty(
         name="Mode", options={"SKIP_SAVE"},
-        items=[("POINTS", "Points and Edges", "Drag points and edges"), ("CURVE", "Curve", "Bend edges")])
+        items=[("POINTS", "Points and Edges", "Drag points and edges"), ("CURVE", "Curve", "Bend edges"),
+               ("ADD", "Add Point", "Click an edge to put a point there")])
 
     @classmethod
     def poll(cls, context):
@@ -54,6 +57,7 @@ The garment follows. Shift picks several points, digits set an exact distance"""
         self.outlines, self.chosen = {}, None  # chosen: (garment name, pattern, border, {points})
         self.hover = self.drag = self.edit = None
         self.typed, self.last, self.several = None, None, False
+        self.clicked = 0.0, (0, 0)  # when and where, to notice a double click
         for obj in [context.scene.objects[n] for n in flat.sheet()]:
             try:
                 reshape.prepare(obj)
@@ -98,7 +102,7 @@ The garment follows. Shift picks several points, digits set an exact distance"""
                 pts = (g.on_sheet(run) - mouse) * scale
                 far = np.linalg.norm(pts[outline.points[i]], axis=1)
                 k = int(far.argmin())
-                if self.mode == "POINTS" and far[k] < REACH:
+                if self.mode != "CURVE" and far[k] < REACH:
                     found = far[k] * 0.5, rank, g, outline, i, "point", k, 0.0
                 else:
                     a, d = pts, np.roll(pts, -1, 0) - pts
@@ -110,8 +114,12 @@ The garment follows. Shift picks several points, digits set an exact distance"""
                     points = outline.points[i]
                     k = int(np.searchsorted(points, j, "right") - 1) % len(points)
                     at, share = outline._along(i, k)
-                    here = np.nonzero(at == j)[0]
-                    share = float(share[here[0]]) if len(here) else 0.5
+                    here = np.nonzero(at[:-1] == j)[0]
+                    if len(here):
+                        m = int(here[0])
+                        share = float(share[m] + (share[m + 1] - share[m]) * t[j])
+                    else:
+                        share = 0.5
                     found = off[j] + REACH * 0.5, rank, g, outline, i, "edge", k, share
                 if best is None or found[0] + (0 if rank < len(picked) + len(first) else 3) < best[0]:
                     best = (found[0] + (0 if rank < len(picked) + len(first) else 3), *found[1:])
@@ -125,9 +133,11 @@ The garment follows. Shift picks several points, digits set an exact distance"""
         elif self.edit is not None:
             text = "Release: Keep   |   Shift: Straight   |   Digits: Exact distance in cm   |   Esc: Cancel"
         elif self.mode == "CURVE":
-            text = "Drag an edge to bend it   |   Z: Points and Edges"
+            text = "Drag an edge to bend it   |   Z: Points and Edges   |   X: Add Point"
+        elif self.mode == "ADD":
+            text = "Click an edge to add a point, drag to move it   |   Delete: Take the point away   |   Z: Points and Edges"
         else:
-            text = "Drag a point or an edge   |   Shift-click: Pick several   |   C: Curve"
+            text = "Drag a point or an edge   |   Shift-click: Pick several   |   X or double-click: Add a point   |   Delete: Take away   |   C: Curve"
         drawing.set_status(context, f"Edit Pattern:  {text}" + (
             "" if self.edit else "   |   Ctrl Z: Undo   |   Esc: Exit"))
 
@@ -163,7 +173,9 @@ The garment follows. Shift picks several points, digits set an exact distance"""
                         tool["edges"].append((g, outline.edge(self.chosen[2], k)))
         if self.hover and not self.edit:
             g, outline, i, kind, k, _share = self.hover
-            if kind == "point":
+            if self.mode == "ADD" and kind == "edge":
+                tool["new"] = g, outline.spot(i, k, self._middle(self.hover))
+            elif kind == "point":
                 tool["bright"].append((g, outline.runs[i][outline.points[i][[k]]]))
             else:
                 tool["edges"].append((g, outline.edge(i, k)))
@@ -181,7 +193,7 @@ The garment follows. Shift picks several points, digits set an exact distance"""
         if self.edit is not None:
             g, outline, i, chosen, _axis = self.drag
             pts = outline.points[i]
-            edges = {k for c in chosen for k in (c, (c - 1) % len(pts))} if self.mode == "POINTS" else set(chosen)
+            edges = {k for c in chosen for k in (c, (c - 1) % len(pts))} if self.mode != "CURVE" else set(chosen)
             if len(edges) <= 3:
                 parts = [f"{outline.length(i, k) * 100:.1f}" for k in sorted(edges)]
             text = ("  |  ".join(parts) + " cm   " if parts else "") + f"moved {np.linalg.norm(self.edit.good) * 100:.1f} cm"
@@ -189,6 +201,9 @@ The garment follows. Shift picks several points, digits set an exact distance"""
                 text += f"   {len(self.edit.parts)} pieces"
             if not self.edit.fits:
                 text = "The pattern would fold over"
+        elif self.hover and self.hover[3] == "edge" and self.mode == "ADD":
+            long, share = self.hover[1].length(self.hover[2], self.hover[4]) * 100, self._middle(self.hover)
+            text = f"{long * share:.1f}  |  {long * (1 - share):.1f} cm" + ("   middle" if share == 0.5 else "")
         elif self.hover and self.hover[3] == "edge":
             text = f"{self.hover[1].length(self.hover[2], self.hover[4]) * 100:.1f} cm"
         else:
@@ -224,8 +239,11 @@ The garment follows. Shift picks several points, digits set an exact distance"""
         if event.value == "PRESS" and not (event.ctrl or event.alt or event.oskey):
             if event.type in {"ESC", "RET"}:
                 return self._stop(context)
-            if event.type in {"Z", "C"}:
-                self.mode = "CURVE" if event.type == "C" else "POINTS"
+            if event.type in {"DEL", "BACK_SPACE"}:
+                self._remove(context, view)
+                return {"RUNNING_MODAL"}
+            if event.type in {"Z", "C", "X"}:
+                self.mode = {"Z": "POINTS", "C": "CURVE", "X": "ADD"}[event.type]
                 self.hover = self._find(view)
                 self._hint(context)
                 self._show()
@@ -259,6 +277,13 @@ The garment follows. Shift picks several points, digits set an exact distance"""
                 flat.touch()
             self._show()
             return
+        # Blender tells a running tool of two presses, not of a double click
+        now, (then, at) = time.monotonic(), self.clicked
+        twice = (now - then < context.preferences.inputs.mouse_double_click_time / 1000
+                 and max(abs(view.mouse[0] - at[0]), abs(view.mouse[1] - at[1])) <= 4)
+        self.clicked = (0.0 if twice else now), view.mouse
+        if self.hover[3] == "edge" and (self.mode == "ADD" or self.mode == "POINTS" and twice):
+            self._add(context, view)
         g, outline, i, kind, k, share = self.hover
         n = len(outline.points[i])
         picked = {k} if kind == "point" else {k, (k + 1) % n}
@@ -273,11 +298,71 @@ The garment follows. Shift picks several points, digits set an exact distance"""
             chosen, self.several = picked, False
         if (g.name, outline.pattern) not in flat.selected:
             _choose(context, g.name, outline.pattern, False)
-        self.chosen = (*here, set(chosen)) if self.mode == "POINTS" else None
+        self.chosen = (*here, set(chosen)) if self.mode != "CURVE" else None
         self.start = np.array(view.region.view2d.region_to_view(*view.mouse))
         self.mouse, self.region, self.share = view.mouse, view.region, share
         self.drag = (g, outline, i, set(chosen), None) if chosen else None
         self.last = np.zeros(2)
+        self._show()
+
+    @staticmethod
+    def _middle(hover):
+        """Share along the edge under the mouse. Close to the middle means the middle."""
+        return 0.5 if abs(hover[5] - 0.5) < 0.02 else hover[5]
+
+    def _add(self, context, view):
+        """A new point under the mouse, which can be dragged on at once."""
+        g, outline, i, _kind, k, _share = self.hover
+        obj = context.scene.objects[g.name]
+        g, place = reshape.add_point(
+            context.scene, obj, g, outline, outline.spot(i, k, self._middle(self.hover)),
+            context.scene.stitcher.match_pieces)
+        bpy.ops.ed.undo_push(message="Add Point")
+        self.outlines.clear()
+        outline = self._outline(g, outline.pattern)
+        found = outline.find(place)
+        self.hover = (g, outline, found[0], "point", found[1], 0.0) if found else self._find(view) or self.hover
+
+    def _remove(self, context, view):
+        """Take away the picked points, or the one under the mouse."""
+        self.hover = self._find(view)
+        if self.chosen:
+            name, pattern, i, chosen = self.chosen
+            g = flat.sheet().get(name)
+            outline = self._outline(g, pattern) if g else None
+        elif self.hover and self.hover[3] == "point":
+            g, outline, i, _kind, k, _share = self.hover
+            chosen = {k}
+        else:
+            self.report({"INFO"}, "Click a point first, then press Delete to take it away")
+            return
+        if g is None or i >= len(outline.runs):
+            self.chosen = None
+            return
+        obj, pattern = context.scene.objects[g.name], outline.pattern
+        places = [int(outline.runs[i][outline.points[i][k]]) for k in sorted(chosen) if k < len(outline.points[i])]
+        answers = set()
+        for place in places:
+            g = flat.sheet()[obj.name]
+            outline = reshape.Outline(g, pattern, context.scene.stitcher)
+            found = outline.find(place)
+            if found:
+                answers.add(reshape.remove_point(
+                    context.scene, obj, g, outline, *found, context.scene.stitcher.match_pieces))
+        self.outlines.clear()
+        self.chosen = self.hover = None
+        if "SEWN" in answers:
+            self.report({"INFO"}, "The edge is straight now, but the point stays: a sewing starts or ends there")
+        elif "FEW" in answers:
+            self.report({"WARNING"}, "A pattern needs at least three points")
+        elif "FOLD" in answers:
+            self.report({"WARNING"}, "Without that point the pattern would fold over itself" + (
+                "" if obj.name not in drape.running else ". It may work once the simulation has come to rest"))
+        if answers & {"GONE", "SEWN"}:
+            bpy.ops.ed.undo_push(message="Delete Point")
+            follow(context, g.name)
+        self.hover = self._find(view)
+        self._label(view)
         self._show()
 
     def _begin(self, context):

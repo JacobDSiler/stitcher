@@ -242,12 +242,12 @@ put more quads where the cloth really bends, stretches and bunches. All is put b
 
     @classmethod
     def poll(cls, context):
-        obj = context.active_object
+        obj = drape.meant(context)
         return (context.mode == "OBJECT" and obj is not None and obj.type == "MESH" and drape.BODY not in obj
                 and STITCHER_OT_simulate.active is None and not drape.running)
 
     def execute(self, context):
-        garment = source_of(context.active_object)
+        garment = source_of(drape.meant(context))
         if drape.body_parts(context.scene) is None:
             self.report({"ERROR"}, "Poses need a body to move. Under Simulation, press Woman or Man to add a mannequin")
             return {"CANCELLED"}

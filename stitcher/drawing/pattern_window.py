@@ -296,6 +296,13 @@ def _draw_tool(props):
             plain.uniform_float("color", color)
             gpu.state.point_size_set(props.line_width * size)
             batch_for_shader(plain, "POINTS", {"pos": pts}).draw(plain)
+    if tool.get("new"):  # where a click would put a point
+        g, (a, b, share) = tool["new"]
+        ends = spots([(g, np.array([a, b]))])
+        plain.bind()
+        plain.uniform_float("color", HOVER)
+        gpu.state.point_size_set(props.line_width * 5.5)
+        batch_for_shader(plain, "POINTS", {"pos": ends[:1] * (1 - share) + ends[1:] * share}).draw(plain)
     gpu.state.point_size_set(1.0)
 
 

@@ -57,7 +57,7 @@ def skeleton_of(obj):
 
 def garment_of(context):
     """The garment to fit: the active object, if it is one."""
-    obj = context.active_object
+    obj = drape.meant(context)
     if obj is None or obj.type != "MESH" or drape.BODY in obj or not len(obj.data.polygons):
         return None
     return obj if "md_layout_scale" in obj or obj.stitcher_md_project else None

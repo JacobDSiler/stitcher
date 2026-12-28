@@ -321,6 +321,7 @@ class STITCHER_PT_sheet(bpy.types.Panel):
         col.scale_y = 1.3
         col.operator("stitcher.edit_pattern", text="Edit Pattern (Z)").mode = "POINTS"
         col.operator("stitcher.edit_pattern", text="Edit Curve (C)").mode = "CURVE"
+        col.operator("stitcher.edit_pattern", text="Add Point (X)").mode = "ADD"
         layout.prop(context.scene.stitcher, "match_pieces")
         layout.prop(context.scene.stitcher_sim, "follow")
         col = layout.column(align=True)
@@ -354,6 +355,7 @@ def _header(self, context):
         row = self.layout.row(align=True)
         row.operator("stitcher.edit_pattern", text="Pattern").mode = "POINTS"
         row.operator("stitcher.edit_pattern", text="Curve").mode = "CURVE"
+        row.operator("stitcher.edit_pattern", text="Add Point").mode = "ADD"
         row = self.layout.row(align=True)
         row.operator("stitcher.edit_sewing", text="Sewing")
         row.operator("stitcher.sew_segments", text="Segment")
@@ -399,6 +401,7 @@ def register():
     add("stitcher.pattern_frame", "HOME")
     add("stitcher.edit_pattern", "Z", properties={"mode": "POINTS"})
     add("stitcher.edit_pattern", "C", properties={"mode": "CURVE"})
+    add("stitcher.edit_pattern", "X", properties={"mode": "ADD"})
     for key, name in TOOL_KEYS.items():
         add(f"stitcher.{name}", key)
 

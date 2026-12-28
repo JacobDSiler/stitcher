@@ -9,7 +9,7 @@ low poly version needs its polygons.
 import numpy as np
 from mathutils.bvhtree import BVHTree
 
-from .. import deform
+from .. import deform, linalg
 from . import rig, solver
 
 MOVE = 12  # frames to get into a pose
@@ -118,7 +118,7 @@ class WearTest:
 
     def __init__(self, light, skeleton, verts, tris, make_cloth, place=None, skin=None):
         self.place = np.eye(4) if place is None else place
-        self.back = np.linalg.inv(self.place)
+        self.back = linalg.inv(self.place)
         self.light, self.skeleton, self.make_cloth = light, skeleton, make_cloth
         self.verts, self.tris = verts, tris
         count = len(skeleton.names)
@@ -208,7 +208,7 @@ class WearTest:
             body = self._apply(np.einsum("nb,bij->nij", self.skin, change), self.verts)
         self.body = body
         now = np.einsum("nb,bij->nij", self.carried, change)
-        on = now @ np.linalg.inv(self.before)
+        on = now @ linalg.inv(self.before)
         self.before = now
         each = np.maximum(np.bincount(cloth.point), 1)
         there = self._apply(on, cloth.particles())

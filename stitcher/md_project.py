@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from . import pac
+from . import linalg, pac
 
 # enType of a fabric texture
 TEXTURE_KINDS = {0: "color", 4: "normal", 5: "height", 11: "roughness", 12: "metallic", 21: "opacity"}
@@ -208,7 +208,7 @@ def _buttons(root, patterns, pieces, files):
         corners = piece.verts[piece.tris[place["iTriIndex"]]].astype(np.float64)
         cloth = np.array(place["v3ABC"]) @ corners
         centre = (points.min(0) + points.max(0)) / 2 if len(points) < 12 else points.mean(0)
-        _spread, axes = np.linalg.eigh(np.cov((points - centre).T))
+        _spread, axes = linalg.eigh(np.cov((points - centre).T))
         size = np.ptp((points - centre) @ axes, axis=0)
         normal = axes[:, 0]
         away = float(normal @ (centre - cloth))

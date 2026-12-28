@@ -14,6 +14,7 @@ from mathutils.bvhtree import BVHTree
 from mathutils.geometry import delaunay_2d_cdt
 from mathutils.kdtree import KDTree
 
+from .. import linalg
 from .solver import Cloth, dot
 
 NEAR = 8  # nodes of the coarse net that share in moving a particle
@@ -414,7 +415,7 @@ def _frames(x, flat, tris, count):
     weft -= n * dot(weft, n)[:, None]
     weft /= np.maximum(np.sqrt(dot(weft, weft)), 1e-15)[:, None]
     out = np.stack([weft, np.cross(n, weft), n], 1)  # rows are the axes
-    out[np.abs(np.linalg.det(out) - 1) > 0.5] = np.eye(3)  # a sliver, facing nowhere
+    out[np.abs(linalg.det(out) - 1) > 0.5] = np.eye(3)  # a sliver, facing nowhere
     return out
 
 
@@ -452,7 +453,7 @@ class Light:
         frames = _frames(x, flat, tris, len(x))
         base, axes = self._surface(x, frames)
         off = mesh.x[mesh.vertex] - base
-        self.off = np.linalg.solve(np.swapaxes(axes, 1, 2), off[:, :, None])[:, :, 0]
+        self.off = linalg.solve(np.swapaxes(axes, 1, 2), off[:, :, None])[:, :, 0]
         self.count = np.maximum(np.bincount(mesh.vertex[self.carried], minlength=len(mesh.x)), 1)
         self.moved = np.bincount(mesh.vertex[self.carried], minlength=len(mesh.x)) > 0
         self.layers = self._layers(trees)
@@ -647,7 +648,7 @@ class Light:
         lift = np.einsum("ijk,ijk->ij", corner - point[:, None], normal)
         point = point + ROUND * np.einsum("ij,ijk->ik", self.share * lift, normal)
         axes = np.einsum("ij,ijkl->ikl", self.share, frames[self.on])
-        bad = np.abs(np.linalg.det(axes)) < 0.05
+        bad = np.abs(linalg.det(axes)) < 0.05
         if bad.any():
             axes[bad] = frames[self.on[bad, 0]]
         return point, axes

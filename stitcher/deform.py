@@ -22,6 +22,8 @@ import time
 
 import numpy as np
 
+from . import linalg
+
 HUMANOID_BONES = [
     # name, parent, head(key), tail(key)  -- keys are landmark names filled in by fit_humanoid
     ("pelvis", None, "hip_c", "spine1"),
@@ -139,7 +141,7 @@ def fit_humanoid_garments(V):
                 xs.append(float(x[m].mean()))
                 zs.append(float(z[m].mean()))
     if len(xs) >= 4:
-        s_, z0 = np.polyfit(xs, zs, 1)
+        s_, z0 = linalg.polyfit(xs, zs, 1)
     else:
         s_, z0 = 0.0, float(np.percentile(V[:, 2], 90)) * 0.9
     s_ = float(np.clip(s_, -1.8, 0.4))
