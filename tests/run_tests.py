@@ -1972,10 +1972,131 @@ class GameReady(Case):
             out.z = 0
             self.assertGreater(poly.normal.dot(out), 0)
 
+    def finished(self, edge="HEM"):
+        from stitcher.operators import add_finish
+
+        quads = self.retopo(self.imported())
+        select(quads)
+        self.assertEqual(bpy.ops.stitcher.add_finish(), {"FINISHED"})
+        quads.stitcher_finish.thickness = 2
+        quads.stitcher_finish.edge = edge
+        return add_finish, quads, quads.stitcher_finish
+
+    def shown(self, obj):
+        """The mesh the modifier makes."""
+        bpy.context.view_layer.update()
+        mesh = obj.evaluated_get(bpy.context.evaluated_depsgraph_get()).data
+        where = np.empty(len(mesh.vertices) * 3, np.float32)
+        mesh.vertices.foreach_get("co", where)
+        return mesh, where.reshape(-1, 3)
+
+    def test_finish_closes_the_garment(self):
+        add_finish, quads, settings = self.finished("RAW")
+        self.assertEqual(len(settings.openings), 6)  # the tube's rims and the patch's four sides
+        for edge in ("RAW", "SOFT"):
+            settings.edge = edge
+            mesh, _where = self.shown(quads)
+            uses = {}
+            for p in mesh.polygons:
+                for key in p.edge_keys:
+                    uses[key] = uses.get(key, 0) + 1
+            self.assertEqual(set(uses.values()), {2})
+        self.assertEqual(len(quads.data.polygons) * 2, sum(
+            a.value < 2 for a in mesh.attributes["stitcher_part"].data))
+
+    def test_finish_has_its_thickness_and_hem(self):
+        add_finish, quads, settings = self.finished("HEM")
+        settings.openings[0].width = 30
+        thin, done = add_finish.work_out(quads)
+        where = add_finish.finish.place(done, thin.co, thin.normal)
+        count = len(thin.co)
+        away = np.linalg.norm(where[:count] - where[count:2 * count], axis=1)
+        self.assertAlmostEqual(float(away.min()), 0.002, 4)  # more at creases, to be even
+        # the first opening goes round the tube: its hem is 3 cm up from the rim
+        run = add_finish.finish.openings(thin)[0][0]
+        rim = thin.co[thin.corner[run]][:, 2].mean()
+        ids = {id_ for f, part in zip(done.faces, done.part) if part == 2 for id_ in f}
+        heights = np.abs(where[sorted(ids)][:, 2] - rim)
+        self.assertAlmostEqual(float(heights[heights < 0.1].max()), 0.03, delta=0.003)
+
+    def test_finish_follows_the_garment(self):
+        """The modifier puts every point where our own sum does, in any shape."""
+        add_finish, quads, settings = self.finished("BOUND")
+        quads.shape_key_add(name="Basis")
+        key = quads.shape_key_add(name="Bent")
+        for v in key.data:
+            v.co.x += 2 * v.co.z ** 2
+        key.value = 1
+        mesh, shown = self.shown(quads)
+        thin, done = add_finish.work_out(quads)
+        bent = np.array([v.co for v in key.data])
+        normal = bpy.data.meshes.new("bent")
+        normal.from_pydata(bent.tolist(), [], [list(p.vertices) for p in quads.data.polygons])
+        want = add_finish.finish.place(done, bent, np.array([v.normal for v in normal.vertices]))
+        self.assertLess(np.abs(shown - want).max(), 1e-5)
+        self.assertGreater(np.abs(shown - add_finish.finish.place(done, thin.co, thin.normal)).max(), 0.01)
+
+    def test_finish_uvs_do_not_overlap(self):
+        add_finish, quads, settings = self.finished("HEM")
+        self.assertTrue(add_finish.needs_layout(quads))
+        self.assertEqual(bpy.ops.stitcher.fit_finish_uvs(), {"FINISHED"})
+        self.assertFalse(add_finish.needs_layout(quads))
+        mesh, _where = self.shown(quads)
+        uv = np.empty(len(mesh.loops) * 2, np.float32)
+        mesh.uv_layers["UVMap"].data.foreach_get("uv", uv)
+        uv = uv.reshape(-1, 2)
+        self.assertGreaterEqual(uv.min(), 0)
+        self.assertLessEqual(uv.max(), 1)
+        size = 512
+        hits = np.zeros((size, size), int)
+        area = {}
+        for p in mesh.polygons:
+            q = uv[list(p.loop_indices)] * size
+            part = mesh.attributes["stitcher_part"].data[p.index].value
+            area[part] = area.get(part, 0) + abs(sum(
+                q[i][0] * q[i - 1][1] - q[i - 1][0] * q[i][1] for i in range(len(q)))) / 2
+            for y in range(int(q[:, 1].min()), int(q[:, 1].max()) + 1):
+                for x in range(int(q[:, 0].min()), int(q[:, 0].max()) + 1):
+                    at = np.array((x + 0.5, y + 0.5))
+                    side = [(q[i] - q[i - 1])[0] * (at - q[i - 1])[1] - (q[i] - q[i - 1])[1] * (at - q[i - 1])[0]
+                            for i in range(len(q))]
+                    hits[y, x] += min(side) > 1e-3 or max(side) < -1e-3
+        self.assertLessEqual((hits > 1).sum(), 2)
+        self.assertAlmostEqual(area[1] / area[0], 0.25, 2)  # the inside at half the size
+
+    def test_final_mesh_keeps_weights(self):
+        add_finish, quads, settings = self.finished("ROLLED")
+        group = quads.vertex_groups.new(name="Bone")
+        top = max(v.co.z for v in quads.data.vertices)
+        for v in quads.data.vertices:
+            group.add([v.index], v.co.z / top if v.co.z > 0 else 0.0, "REPLACE")
+        self.assertEqual(bpy.ops.stitcher.apply_finish(), {"FINISHED"})
+        final = bpy.context.view_layer.objects.active
+        self.assertEqual(final.name, "shirt_Retopo_Finished")
+        self.assertFalse(final.modifiers)
+        for v in final.data.vertices:
+            weight = sum(g.weight for g in v.groups)
+            self.assertLess(abs(weight - max(v.co.z / top, 0)), 0.05)
+        select(quads)
+        self.assertEqual(bpy.ops.stitcher.remove_finish(), {"FINISHED"})
+        self.assertFalse(quads.modifiers)
+
+    def test_openings_keep_their_finish(self):
+        add_finish, quads, settings = self.finished("SOFT")
+        settings.openings[1].finish = "HEM"
+        self.assertEqual(settings.openings[1].width, 20)
+        settings.openings[1].width = 35
+        self.assertEqual(settings.openings[1].width, 35)
+        settings.openings[1].finish = "PIPED"
+        self.assertEqual(settings.openings[1].width, 4)
+        name = settings.openings[1].name
+        bpy.ops.stitcher.find_openings()
+        self.assertEqual([o.name for o in settings.openings if o.finish == "PIPED"], [name])
+
     def test_whole_file_in_one_go(self):
         result = bpy.ops.stitcher.whole_garment("EXEC_DEFAULT", filepath=self.path, quality="PREVIEW")
         self.assertEqual(result, {"FINISHED"})
-        shell = bpy.data.objects["shirt_Retopo_Thick"]
+        shell = bpy.data.objects["shirt_Retopo_Finished"]
         self.assertFalse(shell.hide_get())
         material, = shell.data.materials
         self.assertEqual(material.name, "shirt_Retopo_Mat")

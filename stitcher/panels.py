@@ -153,7 +153,6 @@ class STITCHER_PT_retopo(bpy.types.Panel):
             col.operator("stitcher.relax_uvs", text="Relax UV Stretch", icon="MOD_SMOOTH")
             col.operator("stitcher.pack_uvs", text="Pack UVs / UDIMs", icon="UV")
             col.operator("stitcher.bake_maps", icon="RENDER_RESULT")
-            col.operator("stitcher.add_thickness", icon="MOD_SOLIDIFY")
             col.operator("stitcher.rebuild_materials", text="Rebuild Materials", icon="MATERIAL")
             layout.prop(scene, "stitcher_bake_dir", text="Folder")
 

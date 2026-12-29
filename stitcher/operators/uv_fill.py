@@ -97,7 +97,7 @@ def pack_tile(items, res, padding, angles, scale, G, strat=0):
     import numpy as np
     g = res / G
     dp = max(1, int(math.ceil(padding * 0.5 / g)))
-    S = 2 * G
+    S = G  # only places wholly inside the tile are looked at, so nothing wraps round
     prepared = []
     for key, isl in items:
         vs = []

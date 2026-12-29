@@ -982,8 +982,20 @@ class _Job:
                 def progress(f, text, i=i):
                     self.frac = (i + f) / self.n
                     self.status = text
-                yield from bake_object_steps(self.P, context, ob, src, self.outdir, bk, sc,
-                                             self.written, progress)
+                # The bake is for the garment itself; its finish gets its part afterwards
+                from . import add_finish
+                finish = add_finish.modifier_of(ob)
+                shown = finish and (finish.show_viewport, finish.show_render)
+                if finish:
+                    finish.show_viewport = finish.show_render = False
+                try:
+                    yield from bake_object_steps(self.P, context, ob, src, self.outdir, bk, sc,
+                                                 self.written, progress)
+                finally:
+                    if finish:
+                        finish.show_viewport, finish.show_render = shown
+                progress(0.99, f"{ob.name}: edges and inside")
+                finish_maps(ob, self.outdir, self.P.margin)
         finally:
             sc.render.engine = saved["engine"]
             sc.render.image_settings.color_depth = saved["depth"]
@@ -1000,6 +1012,173 @@ class _Job:
                 context.view_layer.objects.active = act0
             except Exception:
                 pass
+
+
+def _finish_texels(ob, res, tiles):
+    """Where the texels of the edges and the inside get their picture from.
+
+    Edges carry on from their pattern as if mirrored at the border, and the inside is
+    the back of the outside. Returns {tile: (rows, columns, source tile, source x, y,
+    how a slope there turns)}, or nothing if there is no finish with UVs of its own."""
+    import numpy as np
+    from .. import finish
+    from . import add_finish
+    settings = ob.stitcher_finish
+    inner = add_finish._own_inside(ob) if settings.inside != "NONE" else None
+    if add_finish.modifier_of(ob) is None or (settings.edge_uv == "SHARED" and inner is None):
+        return {}
+    look = add_finish.look_of(ob)
+    _thin, done = add_finish.work_out(ob, look, inner)
+    look.edge_uv = "SHARED"
+    _thin, back = add_finish.work_out(ob, look, None)
+    total = np.array([len(f) for f in done.faces])
+    start = np.cumsum(total) - total
+    own = (done.part != finish.OUTER) & ((done.part == finish.INNER) if settings.edge_uv == "SHARED" else True)
+    if inner is None:
+        own &= done.part != finish.INNER
+    out = {t: [] for t in tiles}
+    for f in np.nonzero(own)[0].tolist():
+        for k in range(1, total[f] - 1):
+            c = [start[f], start[f] + k, start[f] + k + 1]
+            to, source = done.uv[c], back.uv[c]
+            u, v = np.floor(to.mean(0)).astype(int)
+            tile = 1001 + u + 10 * v
+            if tile not in out:
+                continue
+            q = (to - (u, v)) * res
+            D = np.stack([q[1] - q[0], q[2] - q[0]], 1)
+            det = D[0, 0] * D[1, 1] - D[0, 1] * D[1, 0]
+            if abs(det) < 1e-9:
+                continue
+            x0, y0 = np.maximum(np.floor(q.min(0) - 0.5).astype(int), 0)
+            x1, y1 = np.minimum(np.ceil(q.max(0) + 0.5).astype(int), res)
+            if x1 <= x0 or y1 <= y0:
+                continue
+            gy, gx = np.mgrid[y0:y1, x0:x1]
+            px, py = gx.reshape(-1) + 0.5 - q[0, 0], gy.reshape(-1) + 0.5 - q[0, 1]
+            a = (px * D[1, 1] - py * D[0, 1]) / det
+            b = (py * D[0, 0] - px * D[1, 0]) / det
+            slack = 0.6 / max(abs(det) ** 0.5, 1.0)  # cover the texels on its border too
+            ok = (a >= -slack) & (b >= -slack) & (a + b <= 1 + slack)
+            if not ok.any():
+                continue
+            a, b = np.clip(a[ok], 0, 1), np.clip(b[ok], 0, 1)
+            S = np.stack([source[1] - source[0], source[2] - source[0]], 1) * res
+            J = S @ np.array([[D[1, 1], -D[0, 1]], [-D[1, 0], D[0, 0]]]) / det
+            size = abs(J[0, 0] * J[1, 1] - J[0, 1] * J[1, 0]) ** 0.5
+            J = (J.T / max(size, 1e-9)) * (-1 if done.part[f] == finish.INNER else 1)
+            at = source[0] * res + a[:, None] * S[:, 0] + b[:, None] * S[:, 1]
+            n = int(ok.sum())
+            out[tile].append((gy.reshape(-1)[ok], gx.reshape(-1)[ok], at, np.tile(J.reshape(-1), (n, 1))))
+    return {t: [np.concatenate(x) for x in zip(*parts)] for t, parts in out.items() if parts}
+
+
+def _grow(px, filled, steps):
+    """Spread texels outwards a little, so that nothing bleeds in at a distance."""
+    import numpy as np
+    for _ in range(steps):
+        total, count = np.zeros_like(px), np.zeros(filled.shape, np.float32)
+        for axis, way in ((0, 1), (0, -1), (1, 1), (1, -1)):
+            near = np.roll(filled, way, axis)
+            total += np.roll(px, way, axis) * near[..., None]
+            count += near
+        new = ~filled & (count > 0)
+        if not new.any():
+            break
+        px[new] = total[new] / count[new][:, None]
+        filled |= new
+
+
+def finish_maps(ob, outdir, margin=8):
+    """Give the edges and the inside of a finished garment their part of the baked maps.
+    Returns how many files were changed."""
+    import numpy as np
+    tiles = [int(t) for t in ob.get("stitcher_udim_tiles", [1001])]
+    res = int(ob.get("stitcher_uv_res", 0))
+    if not res:
+        return 0
+    where = _finish_texels(ob, res, tiles)
+    if not where:
+        return 0
+    me = ob.data
+    changed = 0
+    # texels of the patterns themselves
+    uv = np.empty(len(me.loops) * 2, np.float32)
+    me.uv_layers.active.data.foreach_get("uv", uv)
+    uv = uv.reshape(-1, 2).astype(np.float64)
+    lt = np.empty(len(me.polygons), np.int32)
+    me.polygons.foreach_get("loop_total", lt)
+    start = np.cumsum(lt) - lt
+    covered = {}
+    for tile in tiles:
+        off = np.array([(tile - 1001) % 10, (tile - 1001) // 10])
+        mask = np.zeros((res, res), bool)
+        q = (uv - off) * res
+        for s, n in zip(start.tolist(), lt.tolist()):
+            for k in range(1, n - 1):
+                a, b, c = q[s], q[s + k], q[s + k + 1]
+                x0, y0 = np.maximum(np.floor(np.minimum(np.minimum(a, b), c)).astype(int), 0)
+                x1, y1 = np.minimum(np.ceil(np.maximum(np.maximum(a, b), c)).astype(int), res)
+                if x1 <= x0 or y1 <= y0:
+                    continue
+                gx, gy = np.arange(x0, x1) + 0.5, np.arange(y0, y1)[:, None] + 0.5
+                det = (b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1])
+                if abs(det) < 1e-12:
+                    continue
+                u = ((gx - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (gy - a[1])) / det
+                v = ((b[0] - a[0]) * (gy - a[1]) - (gx - a[0]) * (b[1] - a[1])) / det
+                mask[y0:y1, x0:x1] |= (u >= 0) & (v >= 0) & (u + v <= 1)
+        covered[tile] = mask
+    for kind, nice in NICE.items():
+        paths = {t: os.path.join(outdir, f"{ob.name}_{nice}.{t}.png") for t in tiles}
+        if not all(os.path.isfile(p) for p in paths.values()):
+            continue
+        images, pixels = {}, {}
+        for t, path in paths.items():
+            img = images[t] = bpy.data.images.load(path, check_existing=False)
+            img.name = "_bake_finish"
+            img.colorspace_settings.name = "Non-Color"
+            if tuple(img.size) != (res, res):
+                break
+            px = np.empty(res * res * 4, np.float32)
+            img.pixels.foreach_get(px)
+            pixels[t] = px.reshape(res, res, 4)
+        if len(pixels) == len(tiles):
+            first = {t: px.copy() for t, px in pixels.items()}
+            for t, (rows, cols, at, turn) in where.items():
+                value = np.zeros((len(rows), 4), np.float32)
+                inside = np.floor(at / res).astype(int)
+                source = 1001 + inside[:, 0] + 10 * inside[:, 1]
+                spot = at - inside * res - 0.5
+                for s in np.unique(source).tolist():
+                    if s not in first:
+                        continue
+                    mine = source == s
+                    x, y = np.clip(spot[mine], 0, res - 1.001).T
+                    ix, iy = x.astype(int), y.astype(int)
+                    fx, fy = (x - ix)[:, None], (y - iy)[:, None]
+                    px = first[s]
+                    value[mine] = ((px[iy, ix] * (1 - fx) + px[iy, ix + 1] * fx) * (1 - fy)
+                                   + (px[iy + 1, ix] * (1 - fx) + px[iy + 1, ix + 1] * fx) * fy)
+                if kind == "NORMAL":
+                    slope = value[:, :2] * 2 - 1
+                    value[:, 0] = (turn[:, 0] * slope[:, 0] + turn[:, 1] * slope[:, 1]) / 2 + 0.5
+                    value[:, 1] = (turn[:, 2] * slope[:, 0] + turn[:, 3] * slope[:, 1]) / 2 + 0.5
+                value[:, 3] = 1
+                free = ~covered[t][rows, cols]
+                px = pixels[t]
+                filled = covered[t].copy()
+                px[rows[free], cols[free]] = value[free]
+                filled[rows[free], cols[free]] = True
+                _grow(px, filled, margin)
+                images[t].pixels.foreach_set(px.reshape(-1))
+                images[t].filepath_raw = paths[t]
+                images[t].file_format = "PNG"
+                images[t].save()
+                changed += 1
+        for img in images.values():
+            bpy.data.images.remove(img)
+    return changed
 
 
 def _leave_edit_mode(context):

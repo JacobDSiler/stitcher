@@ -15,7 +15,7 @@ from bpy_extras.io_utils import ImportHelper
 
 from .. import fabrics, jobs
 from ..reg import safe_register_classes, safe_unregister_classes
-from . import bake_maps, clearance as clearance_op, reduce as reduce_op, retopo_native, thickness, uv_pack, uv_relax
+from . import add_finish, bake_maps, clearance as clearance_op, reduce as reduce_op, retopo_native, thickness, uv_pack, uv_relax
 
 QUALITY = [
     ("PREVIEW", "Preview (1K)", "Quick look: 1024 px"),
@@ -179,7 +179,7 @@ def fabric_thickness(ob, default=1.0):
 class Settings:
     """What the operators below ask for, as plain values."""
 
-    names = ("quality", "udim", "bake", "grain", "add_thick", "fabric", "relax_uv", "findings",
+    names = ("quality", "udim", "bake", "grain", "add_thick", "fabric", "edge", "relax_uv", "findings",
              "findings_mode", "clearance", "reduce", "export")
 
     def __init__(self, op):
@@ -244,6 +244,15 @@ def game_ready_steps(objs, S, low=0.0, high=1.0):
         except Exception as error:
             problems.append(f"layers not separated ({error})")
 
+    # The finish comes first: the UVs need room for its edges and its inside
+    if S.add_thick:
+        yield jobs.Note("Finishing the edges", at(0.04))
+        for o in objs:
+            if add_finish.modifier_of(o) is None:
+                add_finish.add_finish(o, thick[o.name], S.edge)
+            else:
+                add_finish.refresh(o)
+
     # Every garment has its own textures, so each may fill its own square
     rotation = "FLIP" if S.grain else "R90"
     mode = "PER_GARMENT" if S.udim else "SINGLE"
@@ -281,21 +290,11 @@ def game_ready_steps(objs, S, low=0.0, high=1.0):
     final = list(objs)
     if S.add_thick:
         for i, o in enumerate(objs):
-            yield jobs.Note("Adding thickness", at(0.92 + 0.04 * i / len(objs)))
-            bpy.ops.object.select_all(action="DESELECT")
-            o.hide_set(False)
-            o.select_set(True)
-            bpy.context.view_layer.objects.active = o
-            bpy.ops.stitcher.add_thickness("EXEC_DEFAULT", fabric="CUSTOM", thickness_mm=thick[o.name],
-                                           inner_uv="SHARED")
-            made = bpy.data.objects.get(o.name + "_Thick")
-            if made is None:
-                problems.append(f"no thickness on {o.name}")
-                continue
-            if not len(made.data.materials) and len(o.data.materials):
-                made.data.materials.append(o.data.materials[0])
+            yield jobs.Note("Making the final mesh", at(0.92 + 0.04 * i / len(objs)))
+            add_finish.refresh(o)  # it has a new material
+            final[i] = add_finish.realise(o)
+            o.hide_set(True)
             o.hide_render = True
-            final[i] = made
     yield jobs.Note("Finishing", at(0.97))
     for o in final:
         prepare_for_export(o)
@@ -362,9 +361,11 @@ class GameReadyOptions:
     bake: BoolProperty(name="Bake Maps", default=True)
     grain: BoolProperty(name="Keep Fabric Grain Upright", default=True,
                         description="Off packs tighter by turning pieces sideways")
-    add_thick: BoolProperty(name="Add Fabric Thickness", default=True,
-                            description="Creates a <name>_Thick copy with real cloth thickness")
+    add_thick: BoolProperty(name="Finish", default=True,
+                            description="Real cloth thickness, sewn edges and an inside. A garment that has a "
+                                        "Finish already keeps its settings")
     fabric: EnumProperty(name="Thickness", items=THICKNESS, default="MD")
+    edge: EnumProperty(name="Edges", items=add_finish.EDGES, default="SOFT")
     relax_uv: BoolProperty(name="Relax UV Stretch", default=False,
                            description="Remove draping stretch from the UVs before packing. "
                                        "Off keeps the UVs identical to the MD pattern")
@@ -398,6 +399,7 @@ class GameReadyOptions:
         col.prop(self, "add_thick")
         if self.add_thick:
             col.prop(self, "fabric")
+            col.prop(self, "edge")
         col.prop(context.scene, "stitcher_bake_dir", text="Folder")
         col.prop(self, "export")
         col.separator()
@@ -407,7 +409,7 @@ class GameReadyOptions:
 
 
 class STITCHER_OT_make_game_ready(GameReadyOptions, bpy.types.Operator):
-    """Lay out the UVs, bake the maps and (optionally) add fabric thickness, in one go"""
+    """Finish the edges, lay out the UVs, bake the maps and make the final mesh, in one go"""
 
     bl_idname = "stitcher.make_game_ready"
     bl_label = "Make Game-Ready"
@@ -453,7 +455,7 @@ def whole_steps(project, polycount, S):
 
 
 class STITCHER_OT_whole_garment(GameReadyOptions, bpy.types.Operator, ImportHelper):
-    """Pick an MD project and get a finished game asset: import, sew, retopo, UVs, bake and thickness"""
+    """Pick an MD project and get a finished game asset: import, sew, retopo, finish, UVs and bake"""
 
     bl_idname = "stitcher.whole_garment"
     bl_label = "MD File to Game Asset"
@@ -501,7 +503,8 @@ class STITCHER_OT_rebuild_materials(bpy.types.Operator):
                 missing.append(o.name)
                 continue
             made += 1
-            copy = bpy.data.objects.get(o.name + "_Thick")
+            add_finish.refresh(o)
+            copy = bpy.data.objects.get(o.name + "_Finished")
             if copy is not None:
                 copy.data.materials.clear()
                 copy.data.materials.append(material)

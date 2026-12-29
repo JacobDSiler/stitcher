@@ -221,16 +221,57 @@ def pack_objects(objs, mode="PER_GARMENT", res=2048, density_cm=10.0, detail_boo
 
 def read_islands(objs, detail_boost=1.5):
     """[(UVs, islands)] per object."""
+    from . import add_finish
     data = []
     for ob in objs:
         a, isl = _islands(ob)
+        if add_finish.modifier_of(ob) is not None:
+            _make_room(ob, a, isl, *add_finish.room(ob))
         det = _pattern_detail(ob)
         dmax = max(det.values()) if det else 0.0
         for p, d in isl.items():
             n = (det.get(p % 1000, 0.0) / dmax) if dmax > 1e-9 else 0.0
-            d["mult"] = 1.0 + (detail_boost - 1.0) * n
+            d["mult"] = (1.0 + (detail_boost - 1.0) * n) * d.get("smaller", 1.0)
         data.append((a, isl))
     return data
+
+
+def _make_room(ob, a, isl, strips, inside, smaller):
+    """Islands of a garment with a finish: its edges lie around each pattern, and the
+    inside has mirrored islands of its own, numbered from 1000."""
+    import numpy as np
+    me = ob.data
+    lt = np.empty(len(me.polygons), np.int32)
+    me.polygons.foreach_get("loop_total", lt)
+    ls = np.empty(len(me.polygons), np.int32)
+    me.polygons.foreach_get("loop_start", ls)
+    before = np.empty(len(a) * 2, np.float32)
+    me.uv_layers.active.data.foreach_get("uv", before)
+    before = before.reshape(-1, 2)
+    face = np.repeat(np.arange(len(lt)), lt)
+    size = np.empty(len(lt))
+    me.polygons.foreach_get("area", size)
+    for p, d in list(isl.items()):
+        idx = d["idx"]
+        if inside is not None:
+            mine = idx[inside[face[idx]]]
+            if len(mine):
+                faces = np.unique(face[mine])
+                flat = a[mine] * (-1.0, 1.0)  # seen from the inside
+                low = flat.min(0)
+                isl[p + 1000] = dict(idx=mine, P=flat - low, mn=low, size=np.maximum(np.ptp(flat, axis=0), 1e-6),
+                                     fstart=np.searchsorted(mine, ls[faces]), flen=lt[faces],
+                                     area=max(float(size[faces].sum()), 1e-9), smaller=smaller, inside=True)
+        polygons = strips.get(p)
+        if polygons:
+            scale = np.ptp(before[idx], axis=0).max() / max(float(d["size"].max()), 1e-9)
+            more = np.concatenate(polygons) / scale
+            count = np.array([len(q) for q in polygons])
+            P = np.concatenate([a[idx], more])
+            low = P.min(0)
+            d.update(P=P - low, mn=low, size=np.maximum(np.ptp(P, axis=0), 1e-6),
+                     fstart=np.concatenate([d["fstart"], len(idx) + np.cumsum(count) - count]),
+                     flen=np.concatenate([d["flen"], count]))
 
 
 def plan_layout(data, mode, res, density_cm=10.0, rotate=False, padding=8, uniform=True,
@@ -248,7 +289,7 @@ def plan_layout(data, mode, res, density_cm=10.0, rotate=False, padding=8, unifo
     if shaped:
         for i, (a, isl) in enumerate(data):
             for p, d in isl.items():
-                d["P"] = a[d["idx"]] - d["mn"]
+                d.setdefault("P", a[d["idx"]] - d["mn"])
                 d["hires"], d["cm"] = uv_fill.build_hires(d["P"], d["fstart"], d["flen"])
 
     def sh_items(items):
@@ -321,12 +362,14 @@ def plan_layout(data, mode, res, density_cm=10.0, rotate=False, padding=8, unifo
 def write_layout(objs, data, plan, res, detail_boost=1.5):
     """Put a planned layout on the meshes. Returns a report dict."""
     import numpy as np
+    from . import add_finish
     placements, tiles_used, shaped = plan
     for i, (ob, (a, isl)) in enumerate(zip(objs, data)):
         out = a.copy()
+        inner = np.zeros_like(a)
         for p, d in isl.items():
             tile, x, y, rot, s = placements[(i, p)]
-            local = (a[d["idx"]] - d["mn"]) * d["mult"] * s
+            local = d.get("P", a[d["idx"]] - d["mn"]) * d["mult"] * s
             if shaped:
                 c_, s_ = math.cos(rot), math.sin(rot)
                 local = local @ np.array([[c_, -s_], [s_, c_]]).T
@@ -335,12 +378,17 @@ def write_layout(objs, data, plan, res, detail_boost=1.5):
                 local = np.stack([local[:, 1], local[:, 0]], 1)
             px = local + np.array([x, y])
             tu, tv = _tile_offset(tile)
-            out[d["idx"]] = px / res + np.array([tu, tv])
+            (inner if d.get("inside") else out)[d["idx"]] = px[:len(d["idx"])] / res + np.array([tu, tv])
         ob.data.uv_layers.active.data.foreach_set("uv", out.reshape(-1))
         ob.data.update()
         ob["stitcher_udim_tiles"] = sorted(1001 + t[0] + 10 * t[1] for t in
                                             {_tile_offset(placements[(i, p)][0]) for p in isl})
         ob["stitcher_uv_res"] = int(res)
+        if add_finish.modifier_of(ob) is not None:
+            if any(d.get("inside") for d in isl.values()):
+                add_finish.write_inside(ob, inner)
+            add_finish.refresh(ob)
+            ob.stitcher_finish.laid_out_for = add_finish.uv_wish(ob)
     tiles = sorted(tiles_used)
     sc = [v[4] for k, v in placements.items() if k != "shrunk"]
     used = sum(d["area"] * d["mult"] ** 2 * placements[(i, p)][4] ** 2

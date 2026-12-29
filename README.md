@@ -79,6 +79,20 @@ avatar saved in the .zprj (loaded hidden; the eye button shows it) or on any mes
 It is a new solver and an approximation of MD's: expect small differences in folds. The avatar does not
 move while it runs, and pieces that are only threaded or buckled together come apart.
 
+## Finish
+
+**Add Finish** (under Retopo & Finish) puts a live modifier on the quads: a thickness in mm, sewn edges and an inside. It
+follows armatures, shape keys and simulation, and can be changed or removed at any time.
+
+- Every opening of the garment is listed (Bottom, Top, Left ...) and has an edge of its own: Raw Cut, Soft Edge, Turned
+  Hem, Rolled Hem, Bound or Piped, with a width in mm. Hems lie where the cloth would lie if it were turned, with mitred
+  corners. In Edit Mode, selected open edges can be made an opening of their own.
+- Inside: everywhere, only near the openings, or none.
+- UVs: each edge continues its pattern as a strip at the same scale, and the inside has mirrored islands at a size of
+  your choice. Or both share the outside's texture and take no room. **Fit UVs** packs everything without overlaps, and
+  baking fills the edges and the inside too.
+- **Make Final Mesh** gives a plain mesh for export, with weights and shape keys.
+
 ## From MD file to game asset
 
 "MD File to Game Asset" imports a .zprj or .zpac, sews it, builds a low-poly quad mesh, packs the UVs
