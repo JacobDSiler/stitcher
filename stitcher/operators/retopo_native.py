@@ -1506,6 +1506,9 @@ def _unpinch(P, P0, faces, uv, bvhs, pat_of_face, pat_of_v, fixed, way, rounds=1
         c = np.cross(points[vert[nxt[corners]]] - a, points[vert[prv[corners]]] - a)
         return np.minimum((c * normal0[face[corners]]).sum(1) / want[corners], 1.0)
 
+    def harm(q):
+        return float((np.maximum(2 * PINCHED - np.maximum(q, -1.5), 0) ** 2).sum())
+
     up = np.stack([np.bincount(vert, normal0[face, k], n) for k in range(3)], 1)
     up /= np.maximum(np.linalg.norm(up, axis=1), 1e-20)[:, None]
     every = np.arange(len(vert))
@@ -1525,8 +1528,7 @@ def _unpinch(P, P0, faces, uv, bvhs, pat_of_face, pat_of_v, fixed, way, rounds=1
             mine = order[first[v]:first[v + 1]]
             corners = np.concatenate([np.arange(start[f], start[f] + size[f]) for f in face[mine]])
             was = P[v].copy()
-            best, place = quality(corners, P), was
-            best = float(best.min()) + 0.02 * float(best.mean())
+            best, place = harm(quality(corners, P)), was
             near = np.concatenate([P[vert[nxt[mine]]], P[vert[prv[mine]]]])
             reach = float(np.median(np.sqrt(want[mine]))) * (0.5 if turn % 2 else 0.2)
             x = np.cross(up[v], (0, 0, 1) if abs(up[v][2]) < 0.9 else (1, 0, 0))
@@ -1543,9 +1545,8 @@ def _unpinch(P, P0, faces, uv, bvhs, pat_of_face, pat_of_v, fixed, way, rounds=1
                         continue
                     spot = np.array(hit)
                 P[v] = spot
-                now = quality(corners, P)
-                now = float(now.min()) + 0.02 * float(now.mean())
-                if now > best + 1e-6:
+                now = harm(quality(corners, P))
+                if now < best - 1e-6:
                     best, place = now, spot
             P[v] = place
             moved |= place is not was

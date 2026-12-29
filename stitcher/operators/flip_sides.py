@@ -174,7 +174,7 @@ def draw_warning(layout, context):
     col = box.column(align=True)
     col.alert = True
     count = len(wrong)
-    col.label(text=f"{count} pattern{'s show their' if count > 1 else ' shows its'} wrong side", icon="ERROR")
+    col.label(text=f"{count} wrong side out", icon="ERROR")
     col = box.column(align=True)
     names = names_of(obj, wrong)
     for name in names[:4]:
@@ -184,7 +184,7 @@ def draw_warning(layout, context):
     source = sides.family(obj)[0]
     if "stitcher_sides" not in source and "md_flipped_patterns" in source:
         box.operator("stitcher.flip_patterns", text="Use the Sides from MD", icon="LOOP_BACK").which = "MD"
-    box.operator("stitcher.flip_patterns", text="Turn Them Over", icon="ARROW_LEFTRIGHT").which = "WRONG"
+    box.operator("stitcher.flip_patterns", text="Turn Over", icon="ARROW_LEFTRIGHT").which = "WRONG"
 
 
 def draw_buttons(layout, context):

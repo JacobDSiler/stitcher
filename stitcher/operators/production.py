@@ -435,7 +435,7 @@ class STITCHER_OT_make_game_ready(GameReadyOptions, bpy.types.Operator):
             col = self.layout.column(align=True)
             col.alert = True
             col.label(text=f"{len(wrong)} patterns show the wrong side of their cloth", icon="ERROR")
-            col.label(text="Close this and press Turn Them Over first", icon="BLANK1")
+            col.label(text="Close this and press Turn Over first", icon="BLANK1")
         self.draw_options(context, self.layout)
 
     def execute(self, context):
