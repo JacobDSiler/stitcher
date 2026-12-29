@@ -261,7 +261,7 @@ def _make_room(ob, a, isl, strips, inside, smaller):
                 low = flat.min(0)
                 isl[p + 1000] = dict(idx=mine, P=flat - low, mn=low, size=np.maximum(np.ptp(flat, axis=0), 1e-6),
                                      fstart=np.searchsorted(mine, ls[faces]), flen=lt[faces],
-                                     area=max(float(size[faces].sum()), 1e-9), smaller=smaller, inside=True)
+                                     area=max(float(size[faces].sum()), 1e-9), smaller=smaller.get(p, 1.0), inside=True)
         polygons = strips.get(p)
         if polygons:
             scale = np.ptp(before[idx], axis=0).max() / max(float(d["size"].max()), 1e-9)

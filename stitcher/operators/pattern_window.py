@@ -9,6 +9,7 @@ from bpy.props import BoolProperty
 from .. import drawing, flat
 from ..picking import view_under_mouse
 from ..reg import safe_register_classes, safe_unregister_classes
+from . import flip_sides
 from .modal_tool import TOOL_KEYS, ViewportTool
 
 
@@ -139,7 +140,14 @@ class STITCHER_OT_pattern_pick(bpy.types.Operator):
         aim = region_2d_to_vector_3d(context.region, context.region_data, spot)
         hit, _at, _normal, face, obj, _matrix = context.scene.ray_cast(
             context.evaluated_depsgraph_get(), start, aim)
+        if hit and "stitcher_source" in obj:
+            return self.on_retopo(context, obj, face)
         garment = flat.sheet().get(obj.name) if hit else None
+        if garment is not None and any(m.show_viewport for m in obj.modifiers):
+            pattern = self.beneath(context, obj, face)
+            if pattern is not None:
+                _choose(context, obj.name, pattern, self.extend)
+            return {"FINISHED"} if self.extend else {"PASS_THROUGH"}
         if garment is None or face >= len(obj.data.polygons):
             if flat.selected and not self.extend:
                 flat.selected.clear()
@@ -154,6 +162,48 @@ class STITCHER_OT_pattern_pick(bpy.types.Operator):
             obj.select_set(True)
             return {"FINISHED"}
         return {"PASS_THROUGH"}  # Blender's own selection still happens
+
+
+    @staticmethod
+    def beneath(context, obj, face):
+        """The pattern of a face as one sees it: a finish has faces of its own."""
+        me = obj.evaluated_get(context.evaluated_depsgraph_get()).data
+        return int(me.attributes["md_pattern"].data[face].value) \
+            if "md_pattern" in me.attributes and face < len(me.polygons) else None
+
+    def on_retopo(self, context, obj, face):
+        pattern = self.beneath(context, obj, face)
+        if pattern is not None:
+            key = obj.name, pattern
+            if self.extend:
+                flat.selected.symmetric_difference_update({key})
+            else:
+                flat.selected.clear()
+                flat.selected.add(key)
+            flat.touch()
+            if self.extend:
+                return {"FINISHED"}
+        return {"PASS_THROUGH"}
+
+
+class STITCHER_OT_pattern_menu(bpy.types.Operator):
+    """What one can do with the pattern under the mouse"""
+
+    bl_idname = "stitcher.pattern_menu"
+    bl_label = "Pattern Menu"
+    bl_options = {"INTERNAL"}
+
+    @classmethod
+    def poll(cls, context):
+        return _on_sheet(context) and ViewportTool.running is None and not pattern_tool()
+
+    def invoke(self, context, event):
+        view = view_under_mouse(context, event)
+        found = _under(view) if view is not None and view.flat else None
+        if found is not None:
+            _choose(context, found[0].name, found[1], False)
+        bpy.ops.wm.call_menu(name="STITCHER_MT_pattern")
+        return {"FINISHED"}
 
 
 class PatternMover:
@@ -332,6 +382,7 @@ class STITCHER_PT_sheet(bpy.types.Panel):
         row = layout.row(align=True)
         row.operator("stitcher.pattern_frame", text="Show All")
         row.operator("stitcher.pattern_reset", text="Reset")
+        flip_sides.draw_buttons(layout, context)
         garments = flat.sheet()
         for name, p in sorted(flat.selected)[:6]:
             g = garments.get(name)
@@ -364,7 +415,8 @@ def _header(self, context):
 
 classes = (
     STITCHER_OT_pattern_window, STITCHER_OT_pattern_frame, STITCHER_OT_pattern_pick,
-    STITCHER_OT_pattern_move, STITCHER_OT_pattern_turn, STITCHER_OT_pattern_reset, STITCHER_PT_sheet,
+    STITCHER_OT_pattern_move, STITCHER_OT_pattern_turn, STITCHER_OT_pattern_reset, STITCHER_OT_pattern_menu,
+    STITCHER_PT_sheet,
 )
 _keys = []
 
@@ -396,6 +448,7 @@ def register():
 
     add("stitcher.pattern_move", "LEFTMOUSE")
     add("stitcher.pattern_move", "LEFTMOUSE", shift=True)
+    add("stitcher.pattern_menu", "RIGHTMOUSE")
     add("stitcher.pattern_move", "G", properties={"grab": True})
     add("stitcher.pattern_turn", "R")
     add("stitcher.pattern_frame", "HOME")

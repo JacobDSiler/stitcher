@@ -16,13 +16,16 @@ import numpy as np
 from bpy.props import (BoolProperty, CollectionProperty, EnumProperty, FloatProperty, IntProperty,
                        PointerProperty, StringProperty)
 
-from .. import finish
+from .. import drawing, finish, sides
 from ..reg import safe_register_classes, safe_unregister_classes
 
 MODIFIER = "Finish"
 GROUP = "Stitcher Finish"
-VERSION = 1
+VERSION = 2
+TINY = 0.03  # metres: a gap between stitches, not an opening to hem
+SHOW_FOR = 3.0  # seconds that a picked opening is shown
 OPENING = "stitcher_opening"  # edge attribute: number of its opening, from 1
+BACK = "stitcher_back"  # face attribute: sewn on turned over
 INNER_UV = "stitcher_inner_uv"  # corner attribute: the inside's own UVs
 
 EDGES = [
@@ -36,6 +39,7 @@ EDGES = [
     ("PIPED", "Piped", "A cord along the edge. Width is the size of the cord", "", finish.PIPED),
 ]
 KIND = {e[0]: e[4] for e in EDGES}
+SIDED = {"HEM", "ROLLED"}
 TITLE = {e[0]: e[1] for e in EDGES}
 WIDTH = {"RAW": 0, "SOFT": 0, "HEM": 20, "ROLLED": 3, "BOUND": 8, "PIPED": 4}  # mm
 
@@ -63,9 +67,8 @@ def read(obj):
     if "md_pattern" in me.attributes:
         me.attributes["md_pattern"].data.foreach_get("value", patterns)
     size = unit(obj)
-    return finish.Thin(
+    return finish.one_way(
         _get(me.vertices, "co", len(me.vertices), 3).astype(float) * size,
-        _get(me.vertices, "normal", len(me.vertices), 3).astype(float),
         _get(me.loops, "vertex_index", len(me.loops), kind=np.int32).astype(np.int64),
         _get(me.polygons, "loop_start", len(me.polygons), kind=np.int32).astype(np.int64),
         _get(me.polygons, "loop_total", len(me.polygons), kind=np.int32).astype(np.int64),
@@ -81,33 +84,13 @@ def _signature(obj):
     return f"{len(me.vertices)}.{len(me.loops)}.{zlib.crc32(uv.tobytes())}.{zlib.crc32(corner.tobytes())}"
 
 
-def same_side_out(obj):
-    """Turn faces so that all of them look outwards; mirrored patterns can disagree."""
-    import bmesh
-    from .thickness import _orient_consistent
-
-    me = obj.data
-    faces = [list(p.vertices) for p in me.polygons]
-    turned, _uv, count = _orient_consistent(faces, [[0] * len(f) for f in faces])
-    if not count:
-        return 0
-    bm = bmesh.new()
-    bm.from_mesh(me)
-    bm.faces.ensure_lookup_table()
-    bmesh.ops.reverse_faces(bm, faces=[bm.faces[i] for i, (a, b) in enumerate(zip(faces, turned)) if a != b])
-    bm.to_mesh(me)
-    bm.free()
-    me.update()
-    return count
-
-
 # ---------------------------------------------------------------------------
 # openings
 # ---------------------------------------------------------------------------
 
 
-def _edge_of_corner(me):
-    return _get(me.loops, "edge_index", len(me.loops), kind=np.int32)
+def _edge_of_corner(me, thin):
+    return _get(me.loops, "edge_index", len(me.loops), kind=np.int32)[thin.loop]
 
 
 def _stored(me):
@@ -148,8 +131,8 @@ def find_openings(obj, thin=None):
     """List the garment's open edges. Openings that were there keep their finish."""
     me, settings = obj.data, obj.stitcher_finish
     thin = thin or read(obj)
-    edge, was = _edge_of_corner(me), _stored(me)
-    old = [(o.finish, o.width) for o in settings.openings]
+    edge, was = _edge_of_corner(me, thin), _stored(me)
+    old = [(o.finish, o.width, o.side) for o in settings.openings]
     runs = finish.openings(thin)
     now = np.zeros(len(me.edges), np.int32)
     settings["busy"] = True
@@ -161,7 +144,8 @@ def find_openings(obj, thin=None):
         item.name, item.length = name, long
         votes = np.bincount(was[ids], minlength=len(old) + 1)
         best = int(votes[1:len(old) + 1].argmax()) if votes[1:len(old) + 1].any() else -1
-        item.finish, item.width = old[best] if best >= 0 else (settings.edge, WIDTH[settings.edge])
+        edge_kind = "RAW" if long < TINY else settings.edge
+        item.finish, item.width, item.side = old[best] if best >= 0 else (edge_kind, WIDTH[edge_kind], "AUTO")
         item["was"] = item.finish
     settings.active = min(settings.active, max(len(runs) - 1, 0))
     settings["busy"] = False
@@ -169,17 +153,49 @@ def find_openings(obj, thin=None):
     return len(runs)
 
 
+_folds = {}
+
+
+def _detail(obj):
+    """The garment a retopo was made from, in the same place and in metres."""
+    source = bpy.data.objects.get(obj.get("stitcher_source", ""))
+    if source is None or source.type != "MESH" or "md_pattern" not in source.data.attributes:
+        return None
+    me = source.data
+    me.calc_loop_triangles()
+    count = len(me.loop_triangles)
+    tris = _get(me.loop_triangles, "vertices", count, 3, np.int32).astype(np.int64)
+    face = _get(me.loop_triangles, "polygon_index", count, kind=np.int32)
+    owner = _get(me.attributes["md_pattern"].data, "value", len(me.polygons), kind=np.int32)[face]
+    m = np.array(obj.matrix_world.inverted() @ source.matrix_world)
+    co = _get(me.vertices, "co", len(me.vertices), 3).astype(float) @ m[:3, :3].T + m[:3, 3]
+    return co * unit(obj), tris, owner
+
+
+def folded(obj, thin):
+    """Faces that are folded back. Kept until the garment changes."""
+    key = zlib.crc32(thin.co.tobytes()), zlib.crc32(thin.corner.tobytes()), zlib.crc32(thin.back.tobytes())
+    if _folds.get("key") != key:
+        _folds.update(key=key, faces=finish.folded_back(thin, _detail(obj)))
+    return _folds["faces"]
+
+
 def _styles(obj, thin):
-    """(kind, width in metres) per corner."""
+    """(kind, width in metres) per corner. A kind is negative if it is turned to the
+    right side of its cloth."""
     settings = obj.stitcher_finish
     number = _stored(obj.data)
-    if (number[_edge_of_corner(obj.data)[thin.free]] == 0).any() or number.max(initial=0) > len(settings.openings):
+    if (number[_edge_of_corner(obj.data, thin)[thin.free]] == 0).any() or number.max(initial=0) > len(settings.openings):
         find_openings(obj, thin)
         number = _stored(obj.data)
     kinds = np.array([KIND["RAW"]] + [KIND[o.finish] for o in settings.openings])
     widths = np.array([0.0] + [o.width * 0.001 for o in settings.openings])
-    at = number[_edge_of_corner(obj.data)]
-    return kinds[at], widths[at]
+    at = number[_edge_of_corner(obj.data, thin)]
+    choice = np.array(["INSIDE"] + [o.side if o.finish in SIDED else "INSIDE" for o in settings.openings])[at]
+    way = np.where(choice == "OUTSIDE", -1, 1)
+    if (choice[thin.free] == "AUTO").any():
+        way = np.where(choice == "AUTO", finish.sides_of(thin, finish.openings(thin), folded(obj, thin)), way)
+    return kinds[at] * way, widths[at]
 
 
 def look_of(obj):
@@ -264,12 +280,19 @@ def node_group():
     leave.location = (1500, 500)
     thin, thickness, offset, template, built, points, size = [enter.outputs[k] for k in range(7)]
 
+    # A pattern sewn on turned over has its normals the other way; here all need to agree
+    turn = nodes.new("GeometryNodeFlipFaces")
+    turn.location = (-1500, 700)
+    links.new(thin, turn.inputs[0])
+    links.new(attribute(BACK, "BOOLEAN"), turn.inputs[1])
+    level = turn.outputs[0]
+
     def sample(field, index):
         n = nodes.new("GeometryNodeSampleIndex")
         n.data_type, n.domain = "FLOAT_VECTOR", "POINT"
         column[0] += 1
         n.location = (column[0] % 14 * 190 - 1300, 500 - column[0] // 14 * 260)
-        links.new(thin, n.inputs[0])
+        links.new(level, n.inputs[0])
         links.new(field, next(i for i in n.inputs[1:] if i.enabled and i.name == "Value"))
         links.new(index, n.inputs["Index"])
         return next(o for o in n.outputs if o.enabled)
@@ -366,7 +389,10 @@ def work_out(obj, look=None, inner_uv=None):
     """(thin garment, finish)."""
     thin = read(obj)
     kind, width = _styles(obj, thin)
-    done = finish.build(thin, look or look_of(obj), kind, width, inner_uv)
+    look = look or look_of(obj)
+    if inner_uv is not None:
+        inner_uv = inner_uv[thin.loop]
+    done = finish.build(thin, look, kind, width, inner_uv, None if look.inside == "FULL" else folded(obj, thin))
     group = obj.vertex_groups.get("Thickness")
     if group is not None:  # painted: 1 is the full thickness
         amount = np.zeros(len(obj.data.vertices))
@@ -413,7 +439,7 @@ def _state(obj):
     """All that a template depends on, but for the mesh itself."""
     s = obj.stitcher_finish
     return json.dumps([round(s.thickness, 4), s.segments, s.rows, s.inside, round(s.band, 3), s.edge_uv, s.inside_uv,
-                       s.limit, [[o.finish, round(o.width, 3)] for o in s.openings]])
+                       s.limit, [[o.finish, round(o.width, 3), o.side] for o in s.openings]])
 
 
 def refresh(obj):
@@ -431,6 +457,12 @@ def refresh(obj):
     if template is None or template.get("stitcher_finish_of") != obj.name_full:
         template = bpy.data.objects.new(name, bpy.data.meshes.new(name))
         template["stitcher_finish_of"] = obj.name_full
+    layer = obj.data.attributes.get(BACK)
+    if layer is not None and layer.domain != "FACE":
+        obj.data.attributes.remove(layer)
+        layer = None
+    layer = layer or obj.data.attributes.new(BACK, "BOOLEAN", "FACE")
+    layer.data.foreach_set("value", thin.back)
     points = finish.place(done, thin.co, thin.normal) / size
     attribute = _fill(template.data, thin, done, points, obj.data)
     for k in range(3):
@@ -457,6 +489,7 @@ def refresh(obj):
 
 OFFSET = {"INWARD": -1.0, "CENTERED": 0.0, "OUTWARD": 1.0}
 _waiting = {}
+_shown = {"until": 0.0}
 
 
 def _soon():
@@ -512,16 +545,35 @@ def _edge_changed(settings, _context):
     """One choice for all openings."""
     settings["busy"] = True
     for o in settings.openings:
+        if 0 < o.length < TINY:
+            continue
         o.finish, o.width = settings.edge, WIDTH[settings.edge]
         o["was"] = o.finish
     settings["busy"] = False
     _changed(settings, _context)
 
 
+def _point_out(_settings=None, _context=None):
+    """Show the opening in the 3D view for a moment."""
+    _shown["until"] = time.time() + SHOW_FOR
+    drawing.redraw()
+    if not bpy.app.background and not bpy.app.timers.is_registered(_point_away):
+        bpy.app.timers.register(_point_away, first_interval=SHOW_FOR + 0.05)
+
+
+def _point_away():
+    left = _shown["until"] - time.time()
+    if left > 0:
+        return left + 0.05
+    drawing.redraw()
+    return None
+
+
 def _opening_changed(opening, context):
     settings = opening.id_data.stitcher_finish
     if settings.get("busy"):
         return
+    _point_out()
     settings["busy"] = True
     if opening.get("was") != opening.finish:  # another finish, not another width
         opening.width = WIDTH[opening.finish]
@@ -584,10 +636,10 @@ def needs_layout(obj):
 
 def room(obj):
     """For the UV packer: ({pattern: [quads of its edges]}, faces the inside has or None,
-    the inside's size). In the garment's present UVs."""
+    the inside's size per pattern). In the garment's present UVs."""
     s = obj.stitcher_finish
     look = look_of(obj)
-    look.edge_uv, whole = "OWN", None
+    look.edge_uv, whole, smaller = "OWN", None, {}
     strips = {}
     thin = None
     if s.edge_uv == "OWN":
@@ -597,8 +649,14 @@ def room(obj):
             strips.setdefault(int(thin.pattern[done.source[f]]), []).append(
                 done.uv[ends[f] - len(done.faces[f]):ends[f]])
     if s.inside != "NONE" and s.inside_uv == "OWN":
-        whole = finish.inside_faces(thin or read(obj), look)
-    return strips, whole, s.inside_scale
+        thin = thin or read(obj)
+        back = folded(obj, thin)
+        whole = finish.inside_faces(thin, look) | back
+        # Where the inside is what one sees, it is as large as the outside
+        area = _get(obj.data.polygons, "area", len(back))
+        seen, all_ = np.bincount(thin.pattern, area * back), np.bincount(thin.pattern, area)
+        smaller = {p: 1.0 if seen[p] > 0.25 * all_[p] else s.inside_scale for p in range(len(all_))}
+    return strips, whole, smaller
 
 
 def write_inside(obj, uv):
@@ -612,15 +670,6 @@ def write_inside(obj, uv):
 # ---------------------------------------------------------------------------
 # a mesh of its own
 # ---------------------------------------------------------------------------
-
-
-def _normals(co, thin):
-    p = co[thin.corner[thin.tris]]
-    n = np.cross(p[:, 1] - p[:, 0], p[:, 2] - p[:, 0])
-    out = np.zeros_like(co)
-    for k in range(3):
-        np.add.at(out, thin.corner[thin.tris[:, k]], n)
-    return out / np.maximum(np.linalg.norm(out, axis=1), 1e-20)[:, None]
 
 
 def realise(obj, name=None):
@@ -667,7 +716,7 @@ def realise(obj, name=None):
             made = new.shape_key_add(name=block.name, from_mix=False)
             made.value = block.value
             made.data.foreach_set("co", (finish.place(
-                done, co, _normals(co, thin), offset, thickness) / size).astype(np.float32).reshape(-1))
+                done, co, finish.normals_of(thin, co), offset, thickness) / size).astype(np.float32).reshape(-1))
     for m in obj.modifiers:
         if m.type == "ARMATURE":
             copy = new.modifiers.new(m.name, "ARMATURE")
@@ -696,6 +745,13 @@ class STITCHER_Opening(bpy.types.PropertyGroup):
                          update=_opening_changed)
 
 
+    side: EnumProperty(
+        name="Turned", default="AUTO", update=_opening_changed,
+        items=[("AUTO", "Auto", "To the side one does not see. It changes over where a lapel or collar folds back"),
+               ("INSIDE", "Inside", "To the wrong side of the cloth"),
+               ("OUTSIDE", "Outside", "To the right side of the cloth, like a turn-up")])
+
+
 class STITCHER_FinishSettings(bpy.types.PropertyGroup):
     """The finish of a garment"""
 
@@ -709,7 +765,7 @@ class STITCHER_FinishSettings(bpy.types.PropertyGroup):
                ("OUTWARD", "Inside", "The thickness goes out, away from the body")])
     edge: EnumProperty(name="All Edges", items=EDGES, default="SOFT", update=_edge_changed)
     openings: CollectionProperty(type=STITCHER_Opening)
-    active: IntProperty(name="Opening", default=0)
+    active: IntProperty(name="Opening", default=0, update=_point_out)
     segments: IntProperty(name="Roundness", default=3, min=2, max=12, update=_changed,
                           description="Faces round a fold")
     rows: IntProperty(name="Hem Rows", default=2, min=1, max=12, update=_changed,
@@ -747,7 +803,6 @@ def add_finish(obj, thickness=None, edge=None):
     settings = obj.stitcher_finish
     modifier = modifier_of(obj)
     if modifier is None:
-        same_side_out(obj)
         modifier = obj.modifiers.new(MODIFIER, "NODES")
         modifier.node_group = node_group()
     settings["busy"] = True
@@ -829,7 +884,7 @@ class STITCHER_OT_find_openings(bpy.types.Operator):
         bpy.ops.object.mode_set(mode="OBJECT")
         try:
             me, thin = obj.data, read(obj)
-            edge = _edge_of_corner(me)
+            edge = _edge_of_corner(me, thin)
             picked = _get(me.edges, "select", len(me.edges), kind=bool)
             mine = np.nonzero(thin.free & picked[edge])[0]
             if not len(mine):
@@ -957,6 +1012,8 @@ class STITCHER_PT_finish(bpy.types.Panel):
             col.prop(item, "finish", text="")
             if WIDTH[item.finish]:
                 col.prop(item, "width")
+            if item.finish in SIDED:
+                layout.row().prop(item, "side", expand=True)
         layout.operator("stitcher.find_openings", icon="VIEWZOOM",
                         text="New Opening from Selected Edges" if obj.mode == "EDIT" else "Find Openings Again")
         col = layout.column(align=True)
@@ -994,7 +1051,7 @@ _drawn = {"key": None, "batch": None}
 def _draw():
     context = bpy.context
     obj = context.active_object
-    if not context.space_data.overlay.show_overlays or modifier_of(obj) is None or obj.mode != "OBJECT" \
+    if time.time() > _shown["until"] or not drawing.wanted(context) or modifier_of(obj) is None or obj.mode != "OBJECT" \
             or not obj.visible_get():
         return
     s = obj.stitcher_finish
@@ -1053,8 +1110,9 @@ def unregister():
         bpy.types.SpaceView3D.draw_handler_remove(_handle, "WINDOW")
         _handle = None
     _listen(False)
-    if bpy.app.timers.is_registered(_soon):
-        bpy.app.timers.unregister(_soon)
+    for timer in (_soon, _point_away):
+        if bpy.app.timers.is_registered(timer):
+            bpy.app.timers.unregister(timer)
     if hasattr(bpy.types.Object, "stitcher_finish"):
         del bpy.types.Object.stitcher_finish
     safe_unregister_classes(classes)

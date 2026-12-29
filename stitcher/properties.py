@@ -131,6 +131,10 @@ class STITCHER_SceneProps(bpy.types.PropertyGroup):
         default=True,
     )
     show_overlays: BoolProperty(name="Show Overlays", default=True, update=_redraw)
+    show_sides: BoolProperty(
+        name="Show Wrong Side", default=True, update=_redraw,
+        description="Hatch the wrong side of the cloth, in the 3D view and the 2D window. Amber where a pattern "
+                    "shows nothing but its wrong side")
     show_boundaries: BoolProperty(name="Boundaries", default=True, update=_redraw)
     show_seams: BoolProperty(name="Segments and Sewing", default=True, update=_redraw)
     show_seam_points: BoolProperty(name="Segment Points", default=True, update=_redraw)

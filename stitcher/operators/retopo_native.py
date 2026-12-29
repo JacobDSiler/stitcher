@@ -29,7 +29,7 @@ import math
 import bpy
 from bpy.props import BoolProperty, FloatProperty, IntProperty
 
-from .. import jobs, linalg
+from .. import jobs, linalg, sides
 from ..reg import safe_register_classes, safe_unregister_classes
 from . import retopo_prep
 
@@ -1213,6 +1213,7 @@ def make_object(context, obj, res, name_suffix="_Retopo"):
     seam |= np.array([cntf[(min(a, b), max(a, b))] == 1 for a, b in E.tolist()])
     seam |= np.array([(min(a, b), max(a, b)) in res["seam_edges"] for a, b in E.tolist()])
     me.edges.foreach_set("use_seam", seam)
+    sides.sharpen(me)
     new = bpy.data.objects.new(obj.name + name_suffix, me)
     context.scene.collection.objects.link(new)
     new.matrix_world = obj.matrix_world
@@ -1267,8 +1268,11 @@ def read_quads(retopo):
     me.vertices.foreach_get("co", P)
     seam = np.empty(len(me.edges), bool)
     me.edges.foreach_get("use_seam", seam)
+    uv = np.zeros(len(me.loops) * 2)
+    if len(me.uv_layers):
+        me.uv_layers[0].data.foreach_get("uv", uv)
     return dict(
-        P=P.reshape(-1, 3), seam=seam,
+        P=P.reshape(-1, 3), seam=seam, uv=uv.reshape(-1, 2),
         E=_ints(me.edges, "vertices", len(me.edges) * 2).reshape(-1, 2),
         faces=[tuple(p.vertices) for p in me.polygons],
         pat=_ints(me.attributes["md_pattern"].data, "value", len(me.polygons)),
@@ -1449,7 +1453,107 @@ def relax_arrays(quad_mesh, surface, iterations=8, strength=0.6, keep_seams=Fals
             P[snap_v] = [bv.find_nearest(co)[0] or co
                          for (_v, bv), co in zip(snap, P[snap_v].tolist())]
         _clamp(free)
+    if "uv" in quad_mesh:
+        way = {}
+        if slide:
+            way = {v: (lambda pos, v=v: project_to_border(v, pos)) for v in slide}
+        _unpinch(P, P0, quad_mesh["faces"], quad_mesh["uv"], bvhs, quad_mesh["pat"], pat_of_v, fixed, way)
     return P, int(len(free))
+
+
+PINCHED = 0.3  # a corner this much smaller than on the pattern has collapsed
+
+
+def _unpinch(P, P0, faces, uv, bvhs, pat_of_face, pat_of_v, fixed, way, rounds=12):
+    """Open faces that collapsed or folded over while the mesh was smoothed.
+
+    Every corner of a face should keep about the size it has on the flat pattern, and
+    turn the way the cloth does. Where one does not, the points around it look for a
+    better place on the cloth nearby. Changes P; returns how many faces stay pinched."""
+    import numpy as np
+
+    n = len(P)
+    size = np.array([len(f) for f in faces])
+    vert = np.concatenate([np.asarray(f, np.int64) for f in faces])
+    start = np.cumsum(size) - size
+    face = np.repeat(np.arange(len(faces)), size)
+    nxt, prv = np.arange(len(vert)) + 1, np.arange(len(vert)) - 1
+    nxt[start + size - 1], prv[start] = start, start + size - 1
+
+    def cross(points):
+        return np.cross(points[nxt] - points[np.arange(len(vert))], points[prv] - points[np.arange(len(vert))])
+
+    solid0 = cross(P0[vert])
+    flat = np.abs(cross(np.column_stack([uv, np.zeros(len(uv))]))[:, 2])
+    long = np.linalg.norm(solid0, axis=1)
+    good = flat > 0
+    if not good.any():
+        return 0
+    want = flat * float(np.median(long[good] / flat[good]))
+    want = np.maximum(want, 0.15 * np.bincount(face, want)[face] / size[face])  # thin corners of the pattern itself
+
+    # Which way each face should look: as the garment's own cloth does there. The faces
+    # themselves cannot tell, some are folded over from the start
+    middle = np.stack([np.bincount(face, P0[vert, k]) for k in range(3)], 1) / size[:, None]
+    normal0 = np.zeros((len(faces), 3))
+    owner = pat_of_face.tolist()
+    for f, at in enumerate(middle.tolist()):
+        if owner[f] in bvhs:
+            normal0[f] = bvhs[owner[f]].find_nearest(at)[1] or (0, 0, 0)
+
+    def quality(corners, points):
+        a = points[vert[corners]]
+        c = np.cross(points[vert[nxt[corners]]] - a, points[vert[prv[corners]]] - a)
+        return np.minimum((c * normal0[face[corners]]).sum(1) / want[corners], 1.0)
+
+    up = np.stack([np.bincount(vert, normal0[face, k], n) for k in range(3)], 1)
+    up /= np.maximum(np.linalg.norm(up, axis=1), 1e-20)[:, None]
+    every = np.arange(len(vert))
+    q = quality(every, P)
+    bad = np.unique(face[q < PINCHED])
+    if not len(bad):
+        return 0
+    order = np.argsort(vert, kind="stable")
+    first = np.searchsorted(vert[order], np.arange(n + 1))
+    turns = [(np.cos(a), np.sin(a)) for a in np.arange(8) * np.pi / 4]
+    for turn in range(rounds):
+        moved = False
+        around = np.unique(vert[np.isin(face, bad)])
+        for v in around.tolist():
+            if fixed[v] and v not in way:
+                continue
+            mine = order[first[v]:first[v + 1]]
+            corners = np.concatenate([np.arange(start[f], start[f] + size[f]) for f in face[mine]])
+            was = P[v].copy()
+            best, place = quality(corners, P), was
+            best = float(best.min()) + 0.02 * float(best.mean())
+            near = np.concatenate([P[vert[nxt[mine]]], P[vert[prv[mine]]]])
+            reach = float(np.median(np.sqrt(want[mine]))) * (0.5 if turn % 2 else 0.2)
+            x = np.cross(up[v], (0, 0, 1) if abs(up[v][2]) < 0.9 else (1, 0, 0))
+            x /= max(np.linalg.norm(x), 1e-20)
+            y = np.cross(up[v], x)
+            tries = [P0[v], (P0[v] + was) / 2, near.mean(0), *(was + (x * c + y * s_) * reach for c, s_ in turns)]
+            surface = bvhs.get(int(pat_of_v[v]))
+            for spot in tries:
+                if v in way:
+                    spot = np.asarray(way[v](np.asarray(spot, float)))
+                elif surface is not None:
+                    hit = surface.find_nearest(spot.tolist(), 2 * reach + 1e-9)[0]
+                    if hit is None:
+                        continue
+                    spot = np.array(hit)
+                P[v] = spot
+                now = quality(corners, P)
+                now = float(now.min()) + 0.02 * float(now.mean())
+                if now > best + 1e-6:
+                    best, place = now, spot
+            P[v] = place
+            moved |= place is not was
+        q = quality(every, P)
+        was_bad, bad = len(bad), np.unique(face[q < PINCHED])
+        if not len(bad) or not moved or (turn % 2 and len(bad) > 0.97 * was_bad):
+            break
+    return len(bad)
 
 
 

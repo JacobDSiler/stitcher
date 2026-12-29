@@ -12,7 +12,7 @@ import bpy
 import numpy as np
 from mathutils import Vector
 
-from . import detection, identity, properties
+from . import detection, identity, properties, sides as cloth_sides
 from .properties import resolve_segment_ref
 
 
@@ -479,6 +479,7 @@ def _sew_object(context, obj, pairs, stats):
     bm.normal_update()
     bm.to_mesh(obj.data)
     bm.free()
+    cloth_sides.sharpen(obj.data)
     obj.data.update()
 
     # Point everything we remember at the surviving vertices.

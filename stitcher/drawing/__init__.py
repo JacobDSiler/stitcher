@@ -77,6 +77,14 @@ def refresh_status():
                     region.tag_redraw()
 
 
+def wanted(context):
+    """Both Stitcher's own switch and Blender's overlay button are on."""
+    props = getattr(context.scene, "stitcher", None)
+    space = context.space_data
+    return props is not None and props.show_overlays and (
+        space is None or space.type != "VIEW_3D" or space.overlay.show_overlays)
+
+
 def redraw():
     wm = getattr(bpy.context, "window_manager", None)
     if wm is None:
@@ -186,7 +194,7 @@ def _rebuild(props, visible):
 def _draw():
     global _built_version
     props = getattr(bpy.context.scene, "stitcher", None)
-    if props is None or not props.show_overlays or not props.has_detection_data:
+    if not wanted(bpy.context) or not props.has_detection_data:
         return
     visible = visible_objects(bpy.context.scene)
     key = (_version, bpy.context.scene.name, visible)

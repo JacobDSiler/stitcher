@@ -11,7 +11,7 @@ from bpy_extras import view3d_utils
 from mathutils import Matrix, Vector
 from mathutils.bvhtree import BVHTree
 
-from .. import avatar, drape, drawing, jobs, properties, reshape
+from .. import avatar, drape, drawing, flat, jobs, properties, reshape
 from ..cloth import pieces, solver
 from ..reg import safe_register_classes, safe_unregister_classes
 
@@ -101,14 +101,21 @@ class Session:
     @staticmethod
     def _riders(obj):
         """Buttons and trims sitting on the garment: (object, where, the cloth beneath)."""
-        out = []
+        found = [c for c in obj.children if c.type == "MESH" and "stitcher_source" not in c]
+        if not found:
+            return []
+        # On the garment itself: Blender's own lookup would search the mesh its modifiers make
+        me = obj.data
+        me.calc_loop_triangles()
+        tris = flat._get(me.loop_triangles, "vertices", len(me.loop_triangles), 3)
+        co = flat._get(me.vertices, "co", len(me.vertices), 3, np.float32)
+        tree = BVHTree.FromPolygons(co.tolist(), tris.tolist())
         to_local = obj.matrix_world.inverted()
-        for child in obj.children:
-            if child.type != "MESH" or "stitcher_source" in child:
-                continue
-            hit, _place, _normal, index = obj.closest_point_on_mesh(to_local @ child.matrix_world.translation)
-            if hit:
-                out.append((child, child.matrix_world.copy(), list(obj.data.polygons[index].vertices)[:3]))
+        out = []
+        for child in found:
+            index = tree.find_nearest(to_local @ child.matrix_world.translation)[2]
+            if index is not None:
+                out.append((child, child.matrix_world.copy(), tris[index].tolist()))
         return out
 
     def carry(self, points):

@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Stitcher",
     "author": "Serpe",
-    "version": (2, 20, 0),
+    "version": (2, 21, 0),
     "blender": (4, 0, 0),
     "location": "View3D > Sidebar > Stitcher",
     "description": "Detect and visualize boundary seams for mesh stitching (Marvelous Designer workflow). Stable UID identity model.",
@@ -17,11 +17,11 @@ for _name in [n for n in sys.modules if n.startswith(__name__ + ".")]:
 
 import bpy
 
-from . import detection, drape, drawing, identity, jobs, matching, operators, pairing_ops, panels, properties, stitching, toolbar
+from . import detection, drape, drawing, identity, jobs, matching, operators, pairing_ops, panels, properties, sides, stitching, toolbar
 from .data import sew_pairs as data_sew_pairs
-from .drawing import pattern_window as sheet_drawing, sew_indicators
+from .drawing import pattern_window as sheet_drawing, sew_indicators, sides_view
 from .operators import (
-    add_finish, add_mannequin, bake_maps, clearance, deform_density, edit_pattern, edit_sewing, export_pdf, findings, free_sewing, garments,
+    add_finish, add_mannequin, bake_maps, clearance, deform_density, edit_pattern, edit_sewing, export_pdf, findings, flip_sides, free_sewing, garments,
     import_md, magic_run, pattern_window, production, reduce, retopo, retopo_native, retopo_prep, sew_free,
     sew_group, simulate, thickness, uv_pack, uv_relax,
     wear_test,
@@ -30,7 +30,7 @@ from .operators import (
 _MODULES = (
     jobs, operators, pairing_ops, sew_free, sew_group, edit_sewing, free_sewing,
     panels, import_md, magic_run, simulate, add_mannequin, retopo, retopo_prep, retopo_native, garments, uv_pack,
-    bake_maps, thickness, add_finish, uv_relax, production, reduce, clearance, deform_density, wear_test, findings,
+    bake_maps, thickness, add_finish, flip_sides, uv_relax, production, reduce, clearance, deform_density, wear_test, findings,
     export_pdf, edit_pattern, pattern_window, toolbar,
 )
 
@@ -100,6 +100,7 @@ def register():
 
     for module in _MODULES:
         module.register()
+    sides_view.register_draw_handler()
     drawing.register_draw_handler()
     sew_indicators.register_draw_handler()
     sheet_drawing.register_draw_handler()
@@ -121,6 +122,7 @@ def unregister():
     _try(sheet_drawing.unregister_draw_handler)
     _try(sew_indicators.unregister_draw_handler)
     _try(drawing.unregister_draw_handler)
+    _try(sides_view.unregister_draw_handler)
     for module in reversed(_MODULES):
         _try(module.unregister)
 

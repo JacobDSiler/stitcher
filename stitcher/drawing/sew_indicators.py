@@ -104,11 +104,11 @@ def _notches(polylines, pixels):
 
 
 def _draw():
-    from . import line_pairs
+    from . import line_pairs, wanted
 
     scene = bpy.context.scene
     props = getattr(scene, "stitcher", None)
-    if props is None or not props.show_overlays:
+    if not wanted(bpy.context):
         return
     if props.show_seams and len(scene.sew_pairs):
         visible = visible_objects(scene)

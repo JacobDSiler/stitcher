@@ -35,7 +35,10 @@ def _world_mesh(ob, depsgraph, max_faces=0):
         bpy.context.view_layer.update()
         target = tmp
     dg = bpy.context.evaluated_depsgraph_get()
-    ev = target.evaluated_get(dg)
+    from . import add_finish
+
+    # A garment without its finish, which is a mesh of its own
+    ev = target if add_finish.modifier_of(target) is not None else target.evaluated_get(dg)
     me = ev.to_mesh()
     n = len(me.vertices)
     V = np.empty(n * 3)

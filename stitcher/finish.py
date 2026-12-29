@@ -16,9 +16,13 @@ import numpy as np
 from mathutils.bvhtree import BVHTree
 
 RAW, SOFT, HEM, ROLLED, BOUND, PIPED = range(1, 7)
+SIDED = {HEM, ROLLED}  # these lie on one side of the cloth
 OUTER, INNER, EDGE, TRIM = range(4)  # parts; a trim is cloth of its own
 NEAR = 0.004  # how far from the edge the way outwards is measured, metres
 CORNER = math.radians(50)  # an opening ends where its edge turns more than this
+FOLDED = 0.06  # cloth folded back lies nearer than this to what it covers, metres
+OPEN = 0.6  # nothing within this distance: one can see it
+SETTLE = 0.08  # a hem changes sides only if that is right for more than this length
 
 
 @dataclass
@@ -32,9 +36,15 @@ class Thin:
     total: np.ndarray  # corners per face
     uv: np.ndarray  # per corner
     pattern: np.ndarray  # per face
+    back: np.ndarray = None  # per face: its right side is on the other side
+    loop: np.ndarray = None  # per corner: which one it is in the mesh
 
     def __post_init__(self):
         count = len(self.corner)
+        if self.back is None:
+            self.back = np.zeros(len(self.start), bool)
+        if self.loop is None:
+            self.loop = np.arange(count)
         self.face = np.repeat(np.arange(len(self.start)), self.total)
         self.next = np.arange(count) + 1
         self.next[self.start + self.total - 1] = self.start
@@ -94,6 +104,80 @@ class Finished:
     part: np.ndarray = None  # per face
     source: np.ndarray = None  # face of the thin garment, per face
     sharp: set = field(default_factory=set)  # pairs of points
+
+
+# -- one direction for the whole garment ------------------------------------
+
+
+def turned_over(corner, start, total, pattern, weight):
+    """Faces to reverse so that neighbours agree. Where a lapel facing is sewn on, the right
+    side of one pattern meets the wrong side of the other; a thickness needs one direction
+    all the same. The larger part of each sewn-together piece keeps its own."""
+    count, n = len(corner), int(corner.max(initial=0)) + 1
+    face = np.repeat(np.arange(len(start)), total)
+    nxt = np.arange(count) + 1
+    nxt[start + total - 1] = start
+    a, b = corner, corner[nxt]
+    key = np.minimum(a, b).astype(np.int64) * n + np.maximum(a, b)
+    order = np.argsort(key, kind="stable")
+    k, f, up = key[order], face[order], (a < b)[order]
+    first = np.nonzero(np.concatenate([[True], k[1:] != k[:-1]]))[0]
+    first = first[np.diff(np.concatenate([first, [count]])) == 2]
+    f0, f1, same = f[first], f[first + 1], up[first] == up[first + 1]
+    if not same.any():
+        return np.zeros(len(start), bool)
+    # Pattern by pattern: within one, all faces agree
+    p, q = pattern[f0], pattern[f1]
+    size = int(pattern.max()) + 1
+    pair, back = np.unique(np.minimum(p, q) * size + np.maximum(p, q), return_inverse=True)
+    votes = np.bincount(back.reshape(-1), np.where(same, -1.0, 1.0))
+    parent, odd = list(range(size)), [False] * size
+
+    def find(x):
+        flip = False
+        while parent[x] != x:
+            flip ^= odd[x]
+            x = parent[x]
+        return x, flip
+
+    for i in np.argsort(-np.abs(votes), kind="stable").tolist():
+        x, y = divmod(int(pair[i]), size)
+        (rx, fx), (ry, fy) = find(x), find(y)
+        if rx != ry and votes[i]:
+            parent[ry], odd[ry] = rx, fx ^ fy ^ bool(votes[i] < 0)
+    found = [find(x) for x in range(size)]
+    root, flip = np.array([x for x, _f in found]), np.array([f for _x, f in found])
+    area = np.bincount(pattern, weight, size)
+    more = np.bincount(root, np.where(flip, area, -area), size) > 0  # the flipped part is the larger
+    return (flip ^ more[root])[pattern]
+
+
+def one_way(co, corner, start, total, uv, pattern):
+    """The garment as arrays, all its faces in one direction."""
+    face = np.repeat(np.arange(len(start)), total)
+    middle = np.stack([np.bincount(face, co[corner, k], len(start)) for k in range(3)], 1) / total[:, None]
+    nxt = np.arange(len(corner)) + 1
+    nxt[start + total - 1] = start
+    cross = np.cross(co[corner] - middle[face], co[corner[nxt]] - middle[face])
+    back = turned_over(corner, start, total, pattern, np.bincount(face, np.linalg.norm(cross, axis=1), len(start)))
+    loop = np.arange(len(corner))
+    if back.any():
+        turn = back[face]
+        loop[turn] = (2 * start[face] + total[face] - 1 - loop)[turn]
+    thin = Thin(co, None, corner[loop], start, total, uv[loop], pattern, back, loop)
+    thin.normal = normals_of(thin, co)
+    return thin
+
+
+def normals_of(thin, co):
+    """Vertex normals as Blender has them: each face counts by its angle."""
+    p = co[thin.corner]
+    cross = np.cross(p, p[thin.next])
+    face = np.stack([np.bincount(thin.face, cross[:, k], len(thin.start)) for k in range(3)], 1)
+    a, b = _unit(p[thin.next] - p), _unit(p[thin.prev] - p)
+    angle = np.arccos(np.clip((a * b).sum(1), -1, 1))
+    each = _unit(face)[thin.face] * angle[:, None]
+    return _unit(np.stack([np.bincount(thin.corner, each[:, k], len(co)) for k in range(3)], 1))
 
 
 # -- openings ---------------------------------------------------------------
@@ -165,7 +249,20 @@ def _arc(count, first, last):
     return [first + (last - first) * k / count for k in range(count + 1)]
 
 
+def _other_way(cut):
+    """The same edge turned to the outside of the cloth."""
+    last = len(cut.rings) - 1
+
+    def turn(rows):
+        return [(-u, o, d) for u, o, d in reversed(rows)]
+
+    return Profile(turn(cut.rings), turn(cut.cap), cut.to_shell, cut.from_shell, cut.part,
+                   tuple(last - k for k in cut.hard))
+
+
 def profiles(kind, width, look):
+    if kind < 0:  # turned to the outside
+        return [_other_way(cut) for cut in profiles(-kind, width, look)]
     t, n = look.thickness, max(2, look.segments)
     raw = Profile([(t / 2, 0, 0), (-t / 2, 0, 0)], [], True, True, hard=(0, 1))
     if kind == SOFT:
@@ -313,6 +410,99 @@ def _even(thin):
     return 1 / np.clip(total / np.maximum(count, 1), 0.5, 1)
 
 
+def _onto(detail, centre, normal, pattern):
+    """The places of faces on the detailed garment: (places, normals, and that garment's own
+    normals), with the right side where these faces have it. None if it is somewhere else now."""
+    points, tris, owner = detail
+    q = points[tris]
+    flat = _unit(np.cross(q[:, 1] - q[:, 0], q[:, 2] - q[:, 0]))
+    place, facing, away = centre.copy(), normal.copy(), np.zeros(len(centre))
+    for p in np.unique(pattern).tolist():
+        ids = np.nonzero(owner == p)[0]
+        if not len(ids):
+            return None
+        used, corner = np.unique(tris[ids], return_inverse=True)
+        tree = BVHTree.FromPolygons(points[used].tolist(), corner.reshape(-1, 3).tolist())
+        for f in np.nonzero(pattern == p)[0].tolist():
+            at, _normal, t, far = tree.find_nearest(centre[f].tolist())
+            place[f], facing[f], away[f] = at, flat[ids[t]], far
+        mine = pattern == p
+        if (facing[mine] * normal[mine]).sum() < 0:
+            facing[mine] *= -1
+            flat[ids] *= -1
+    if np.median(away) > 0.02:
+        return None
+    return place, facing, flat
+
+
+def folded_back(thin, detail=None):
+    """Faces that lie the wrong way out, like a lapel: their right side lies on the
+    right side of other cloth, and their inside is what one sees.
+
+    Which way they face from the body says nothing: it changes along a lapel while the
+    cloth stays the same. Right side on right side happens only where it is folded.
+    ``detail`` is the garment this one was made from, as (points, triangles, pattern per
+    triangle): large quads are too rough to tell."""
+    count = len(thin.start)
+    p = thin.co[thin.corner]
+    centre = np.stack([np.bincount(thin.face, p[:, k], count) for k in range(3)], 1) / thin.total[:, None]
+    q = p[thin.tris]
+    cross = np.cross(q[:, 1] - q[:, 0], q[:, 2] - q[:, 0])
+    owner = thin.face[thin.tris[:, 0]]
+    normal = _unit(np.stack([np.bincount(owner, cross[:, k], count) for k in range(3)], 1))
+    normal[thin.back] *= -1
+    points, tris = thin.co, thin.corner[thin.tris]
+    flat = _unit(cross) * np.where(thin.back[owner], -1, 1)[:, None]
+    if detail is not None:
+        moved = _onto(detail, centre, normal, thin.pattern)
+        if moved is not None:
+            points, tris = detail[0], detail[1]
+            centre, normal, flat = moved
+    tree = BVHTree.FromPolygons(points.tolist(), tris.tolist())
+    side = _unit(np.cross(normal, np.where(np.abs(normal[:, 2:]) < 0.9, (0.0, 0, 1), (1.0, 0, 0))))
+    across = np.cross(normal, side)
+    rays = [(1, 0, 0), *((0.8, 0.6 * math.cos(a), 0.6 * math.sin(a)) for a in np.arange(4) * math.pi / 2)]
+    covered, seen = np.zeros(count, int), np.zeros(count, int)
+    for n, u, v in rays:
+        out, back = normal * n + side * u + across * v, -normal * n + side * u + across * v
+        for f in range(count):
+            t = tree.ray_cast((centre[f] + normal[f] * 5e-4).tolist(), out[f].tolist(), FOLDED)[2]
+            covered[f] += t is not None and float(flat[t] @ out[f]) < 0
+            seen[f] += tree.ray_cast((centre[f] - normal[f] * 5e-4).tolist(), back[f].tolist(), OPEN)[2] is None
+    # One face tells little: ask its neighbours in the same pattern too, some 5 cm around
+    score = np.minimum(covered, seen) / len(rays)
+    area = np.maximum(np.bincount(owner, np.linalg.norm(cross, axis=1), count) / 2, 1e-12)
+    order = np.lexsort((thin.pattern[thin.face], thin.edge))
+    e, of = thin.edge[order], thin.face[order]
+    pair = np.nonzero((e[1:] == e[:-1]) & (thin.pattern[of[1:]] == thin.pattern[of[:-1]]))[0]
+    a, b = of[pair], of[pair + 1]
+    rounds = int(np.clip((0.05 / math.sqrt(float(np.median(area)))) ** 2, 1, 60))
+    for _ in range(rounds):
+        total = score * area + np.bincount(a, (score * area)[b], count) + np.bincount(b, (score * area)[a], count)
+        score = total / (area + np.bincount(a, area[b], count) + np.bincount(b, area[a], count))
+    return score > 0.4
+
+
+def sides_of(thin, runs, folded):
+    """Per corner, for the open edges: 1 if a hem there goes to the inside, -1 if to the
+    outside of its own cloth. Along an edge it changes only where a stretch is really folded back."""
+    out = np.ones(len(thin.corner), int)
+    for run, _long in runs:
+        long = np.linalg.norm(thin.co[thin.corner[thin.next[run]]] - thin.co[thin.corner[run]], axis=1)
+        wrong = folded[thin.face[run]]
+        cost, steps = np.zeros(2), []
+        for d, w in zip(long, wrong):
+            change = cost[::-1] + SETTLE
+            steps.append(change < cost)
+            cost = np.minimum(cost, change) + (d * w, d * (not w))
+        state = int(cost[1] < cost[0])
+        for k in range(len(run) - 1, -1, -1):
+            out[run[k]] = -1 if state else 1
+            if steps[k][state]:
+                state = 1 - state
+    return out
+
+
 def inside_faces(thin, look):
     """Which faces the inside of the garment has."""
     if look.inside == "NONE":
@@ -335,17 +525,25 @@ def inside_faces(thin, look):
     return near < look.band
 
 
-def build(thin, look, kind, width, inner_uv=None):
+def build(thin, look, kind, width, inner_uv=None, shown=None):
     """The finished garment. ``kind`` and ``width`` are per corner, for the edge that
-    starts there."""
+    starts there; a negative kind is turned to the right side of its cloth. ``shown`` are
+    faces that need an inside in any case.
+
+    There are two layers. The upper one is the right side, but where a pattern is sewn on
+    turned over: there it is the lower one."""
     t = look.thickness
     count = len(thin.co)
     styles = {}
     style = np.full(len(thin.corner), -1)
     for c in np.nonzero(thin.free)[0].tolist():
-        key = int(kind[c]), round(float(width[c]), 6)
+        sort, over = int(kind[c]), bool(thin.back[thin.face[c]])
+        if over and abs(sort) in SIDED:
+            sort = -sort
+        key = sort, round(float(width[c]), 6)
         style[c] = styles.setdefault(key, len(styles))
     cuts = [profiles(*key, look) for key in styles]
+    kind_of = [key[0] for key in styles]
 
     even = _even(thin)
     outside, inside = _room(thin) if look.limit else (np.inf, np.inf)
@@ -353,7 +551,15 @@ def build(thin, look, kind, width, inner_uv=None):
     low = np.minimum(t / 2 * even, inside)
 
     whole = inside_faces(thin, look)
-    corner_in = whole[thin.face]
+    if shown is not None:
+        whole = whole | shown
+    if thin.back.any() and not whole.all():
+        # Where the right side changes layers both are needed, or one could see in between
+        some = np.zeros((2, count), bool)
+        some[thin.back[thin.face].astype(int), thin.corner] = True
+        whole = whole | np.logical_or.reduceat((some[0] & some[1])[thin.corner], thin.start)
+    upper, lower = whole | ~thin.back, whole | thin.back
+    corner_in = lower[thin.face]
     used = np.unique(thin.corner[corner_in])
     inner = np.full(count, -1)
     inner[used] = count + np.arange(len(used))
@@ -367,19 +573,23 @@ def build(thin, look, kind, width, inner_uv=None):
     faces, uvs, part, source = [], [], [], []
     ends = (thin.start + thin.total).tolist()
     corner = thin.corner.tolist()
-    for f, (s, e) in enumerate(zip(thin.start.tolist(), ends)):
-        faces.append(corner[s:e])
-        uvs.append(thin.uv[s:e])
-        part.append(OUTER)
-        source.append(f)
     inside_uv = thin.uv if inner_uv is None else inner_uv
+    layers = (thin.uv, OUTER), (inside_uv, INNER)
+    for f in np.nonzero(upper)[0].tolist():
+        s, e = int(thin.start[f]), ends[f]
+        its_uv, its_part = layers[int(thin.back[f])]
+        faces.append(corner[s:e])
+        uvs.append(its_uv[s:e])
+        part.append(its_part)
+        source.append(f)
     turned = inner[thin.corner].tolist()
-    for f in np.nonzero(whole)[0].tolist():
+    for f in np.nonzero(lower)[0].tolist():
         # Turned over, but from the same corner: both layers split a bent quad alike
         order = [int(thin.start[f]), *range(ends[f] - 1, int(thin.start[f]), -1)]
         faces.append([turned[c] for c in order])
-        uvs.append(inside_uv[order])
-        part.append(INNER)
+        its_uv, its_part = layers[1 - int(thin.back[f])]
+        uvs.append(its_uv[order])
+        part.append(its_part)
         source.append(f)
 
     sharp = set()
@@ -442,6 +652,10 @@ def build(thin, look, kind, width, inner_uv=None):
             long = reach(cut)
             if number:
                 long = long + reach(cuts[s][0])[-1]
+            sort = kind_of[s]
+            # From the border of the right side outwards, whichever layer that is
+            if sort < 0 or (sort not in SIDED and thin.back[f]):
+                long = long[-1] + long[0] - long
             sign = 1.0 if look.edge_uv == "OWN" else -1.0
             size = float(thin.scale[pattern])
             uv = [thin.uv[at] + sign * size * long[:, None] * sides.uv_out[side][i] for side, at in enumerate(places)]

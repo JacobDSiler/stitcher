@@ -4,7 +4,7 @@ from .reg import safe_register_classes, safe_unregister_classes
 from . import flat
 from .drawing import _seam_color_name, paired_segments
 from .properties import resolve_segment_ref, get_seam_points_for_loop
-from .operators import wear_test
+from .operators import flip_sides, wear_test
 from .stitching import length_ratio
 
 
@@ -123,6 +123,7 @@ class STITCHER_PT_retopo(bpy.types.Panel):
         layout = self.layout
         scene = context.scene
         done = "stitcher_source" in context.active_object
+        flip_sides.draw_buttons(layout, context)
         col = layout.column()
         col.scale_y = 1.4
         if not done:
@@ -408,6 +409,7 @@ class STITCHER_PT_display(bpy.types.Panel):
         layout = self.layout
         props = context.scene.stitcher
         layout.prop(props, "show_overlays")
+        layout.prop(props, "show_sides")
         layout.prop(props, "show_boundaries")
         layout.prop(props, "show_seams")
         layout.prop(props, "show_seam_points")

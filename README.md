@@ -38,7 +38,19 @@ Marvelous Designer. Patterns are at true size, with their prints, seams and notc
 - B, N and M start Edit, Segment and Free Sewing. Start a seam in one view and finish it in the other.
 - Arranging the sheet never changes the garment or its UVs. Ctrl+Z works as usual.
 
-### Changing the shape of a pattern
+### Right side and wrong side
+
+Every pattern has a right side, as in MD, and Stitcher keeps MD's own sides on import. The wrong side is hatched in the
+3D view and the 2D window; it is amber where a pattern shows nothing *but* its wrong side, which a game may not draw at
+all. The Retopo & Finish panel lists those patterns, with a button that turns them over.
+
+To turn a pattern over yourself, click it and right-click: **Flip Fabric Side (Normals)**. This works in the 3D view and
+the 2D window, on the garment and on its retopo. The other pieces stay as they are: where a flipped pattern is sewn to
+one that is not, the Finish keeps its thickness, and hems go to the wrong side of each.
+
+A lapel or collar facing is *meant* to be sewn on turned over. That is why its right side shows when it folds back.
+
+## Changing the shape of a pattern
 
 Press Z over the 2D window (Edit Pattern) or C (Curve).
 

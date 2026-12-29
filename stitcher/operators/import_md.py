@@ -25,7 +25,7 @@ import numpy as np
 from bpy.props import BoolProperty, FloatProperty, IntProperty, StringProperty
 from bpy_extras.io_utils import ImportHelper
 
-from .. import drawing, fabrics, jobs
+from .. import drawing, fabrics, jobs, sides
 from ..reg import safe_register_classes, safe_unregister_classes
 
 MESH_EXTS = (".obj", ".fbx")
@@ -36,7 +36,7 @@ Cancelled = jobs.Cancelled
 
 
 def prepare_garment(project, unit_scale, include_unarranged=False,
-                    fix_normals=True, progress=None):
+                    fix_normals=False, progress=None):
     """Everything that can be done without touching Blender's data.
 
     Runs in a background thread, so it must not use ``bpy``. ``progress`` is
@@ -46,7 +46,8 @@ def prepare_garment(project, unit_scale, include_unarranged=False,
     (unwelded islands), the same shape an MD OBJ export has, so seams map
     exactly. MD is millimetres and Y-up; Blender gets ``unit_scale`` and
     Z-up. Patterns never arranged in 3D are skipped unless
-    ``include_unarranged``. ``fix_normals`` turns inward-facing patterns out.
+    ``include_unarranged``. MD's own right and wrong sides are kept.
+    ``fix_normals`` makes all patterns face outwards instead, against what MD says.
 
     Returns a dict, or None if the project holds no readable mesh.
     """
@@ -86,7 +87,7 @@ def prepare_garment(project, unit_scale, include_unarranged=False,
         patterns = [p for p, f in zip(patterns, flat) if not f]
 
     report = step("Arranging patterns", 0.5, 0.65)
-    if fix_normals and not (source and source.seams):
+    if source is None or (fix_normals and not source.seams):  # else MD says which side is which
         allv = np.concatenate([p["verts"] for p in patterns]).astype(np.float64)
         cx, cz = float(allv[:, 0].mean()), float(allv[:, 2].mean())
         radius_floor = 0.05 * float(
@@ -174,7 +175,7 @@ def prepare_garment(project, unit_scale, include_unarranged=False,
                 f"{count} seams read from MD" if count else "none of its seams fit these patterns"
             )
         add_groups(data)
-        return data
+        return look_at_sides(data, unit_scale)
     try:
         pairs = md_link.parse_seam_pairs(project, progress=step("Reading sewing", 0.65, 0.7))
         data["seam_count"] = len(pairs)
@@ -193,6 +194,13 @@ def prepare_garment(project, unit_scale, include_unarranged=False,
         traceback.print_exc()
         data["seam_note"] = f"The sewing could not be read ({error})"
     add_groups(data)
+    return look_at_sides(data, unit_scale)
+
+
+def look_at_sides(data, unit_scale):
+    """Note which patterns show the wrong side of their cloth."""
+    points = data["verts"] * (0.001 / unit_scale)
+    data["wrong_side"] = sides.showing_wrong(points, data["tris"], data["face_pattern"])
     return data
 
 
@@ -331,6 +339,8 @@ def create_garment(context, data):
         obj["md_skipped_patterns"] = data["skipped"]
     if data["flipped"]:
         obj["md_flipped_patterns"] = data["flipped"]
+    obj["stitcher_sides"] = "MD"  # the sides are MD's own; before 2.21 they were not
+    sides.remember(obj, [p for p in data["wrong_side"] if p not in hidden])
     return obj
 
 
@@ -364,7 +374,9 @@ def add_garment(context, project, data):
     if data["skipped"]:
         notes.append("skipped patterns not arranged in 3D: " + ", ".join(data["skipped"]))
     if data["flipped"]:
-        notes.append(f"{len(data['flipped'])} patterns turned the right way out")
+        notes.append(f"{len(data['flipped'])} patterns turned to face outwards")
+    if sides.known(obj):
+        notes.append(f"{len(sides.known(obj))} patterns show the wrong side of their cloth")
     if data["runs"]:
         magic_run.run(context, obj, "PREVIEW", found=(data["runs"], "MD", data["seam_note"]))
     return obj, notes
@@ -561,10 +573,10 @@ class STITCHER_OT_import_md(bpy.types.Operator, ImportHelper):
         default=False,
     )
     fix_normals: BoolProperty(
-        name="Fix Normals",
-        description="Flip patterns whose faces point into the garment "
-        "(e.g. collars) so every face points outward",
-        default=True,
+        name="Turn All Faces Outwards",
+        description="Make faces agree across every seam, instead of keeping the right and wrong side "
+        "of the cloth as they are in MD. A lapel then shows its wrong side",
+        default=False,
     )
 
     show_fabrics: BoolProperty(

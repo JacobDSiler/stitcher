@@ -3,9 +3,9 @@
 import bpy
 import numpy as np
 
-from .. import drape, flat
-from . import PLAIN_COLOR, SEAM_COLORS, paired_segments, version
-from . import sew_indicators
+from .. import drape, flat, sides
+from . import PLAIN_COLOR, SEAM_COLORS, paired_segments, version, wanted
+from . import sew_indicators, sides_view
 from .sew_indicators import GUIDE, HOVER, NEON, SECOND
 
 SELECTED = (1.0, 0.85, 0.2)
@@ -95,6 +95,7 @@ class _Cloth:
         self.edges = {p: edges[owner == p].reshape(-1) for p in np.unique(owner).tolist()}
         self.shapes = np.full(garment.count, -1)
         self.parts, self.borders = {}, {}
+        self.wrong = set()  # patterns that lie with their wrong side up
 
     def update(self):
         g = self.garment
@@ -112,6 +113,8 @@ class _Cloth:
         g, mine = self.garment, self.rows[p]
         image, place, tint = self.looks[p]
         pos = g.local[g.tris[mine].reshape(-1)].astype(np.float32)
+        a, b = pos[1::3] - pos[::3], pos[2::3] - pos[::3]
+        (self.wrong.add if (a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0]).sum() < 0 else self.wrong.discard)(p)
         if image is not None and self.fabric is not None and image.size[0]:
             uv = self.fabric[g.tri_corner[mine].reshape(-1)].astype(np.float64)
             if place is not None:
@@ -223,6 +226,7 @@ def _draw_sheet():
         _cloth[name].update()
         turn, shift = g.matrices()
         places[name] = [_matrix(turn[p], shift[p]) for p in range(g.count)]
+        known = sides.known(scene.objects.get(name)) if props.show_sides else []
         for p, (batch, image, tint) in sorted(_cloth[name].parts.items()):
             chosen = (name, p) in flat.selected
             if p in g.hidden and not chosen:
@@ -242,6 +246,8 @@ def _draw_sheet():
                     plain.bind()
                     plain.uniform_float("color", (*tint, 1.0))
                     batch.draw(plain)
+                if props.show_sides and (p in known or p in _cloth[name].wrong):
+                    batch.draw(sides_view.use(2, sides_view.ALARM if p in known else sides_view.INSIDE))
                 line.bind()
                 line.uniform_float("viewportSize", size)
                 line.uniform_float("lineWidth", 4.0 if chosen else 1.6)
@@ -381,27 +387,34 @@ def _draw_names():
 
 def _draw_chosen():
     """In the 3D view: the patterns picked on the sheet, or here."""
-    if not flat.selected:
+    if not flat.selected or not wanted(bpy.context):
         return
     import gpu
     from gpu_extras.batch import batch_for_shader
 
     scene = bpy.context.scene
     garments = flat.sheet(scene)
-    key = (frozenset(flat.selected), version(), tuple(id(g) for g in garments.values()))
+    key = (frozenset(flat.selected), version(), tuple(id(g) for g in garments.values()),
+           tuple(sides_view.stamp(n) for n in sorted({n for n, _p in flat.selected} - set(garments))))
     shader = gpu.shader.from_builtin("UNIFORM_COLOR")
     if _highlight["key"] != key:
         batches = []
         for name in {n for n, _p in flat.selected}:
             g, obj = garments.get(name), scene.objects.get(name)
-            if g is None or obj is None:
+            if obj is None:
                 continue
             me = obj.data
             mine = [p for n, p in flat.selected if n == name]
-            tri = g.place_of[g.tris[np.isin(g.tri_owner, mine)]]
-            co = np.empty(len(me.vertices) * 3, np.float32)
-            me.vertices.foreach_get("co", co)
-            pos = co.reshape(-1, 3)[tri]
+            if g is None:  # a retopo
+                found = sides_view.triangles(obj, bpy.context.evaluated_depsgraph_get())
+                if found is None:
+                    continue
+                pos = found[0][found[1][np.isin(found[2], mine)]]
+            else:
+                tri = g.place_of[g.tris[np.isin(g.tri_owner, mine)]]
+                co = np.empty(len(me.vertices) * 3, np.float32)
+                me.vertices.foreach_get("co", co)
+                pos = co.reshape(-1, 3)[tri]
             across = np.cross(pos[:, 1] - pos[:, 0], pos[:, 2] - pos[:, 0])
             across *= 0.001 / np.maximum(np.linalg.norm(across, axis=1, keepdims=True), 1e-12)
             # A millimetre off the cloth on both sides, or the two would flicker

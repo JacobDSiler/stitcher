@@ -13,7 +13,7 @@ import bpy
 from bpy.props import BoolProperty, EnumProperty, StringProperty
 from bpy_extras.io_utils import ImportHelper
 
-from .. import fabrics, jobs
+from .. import fabrics, jobs, sides
 from ..reg import safe_register_classes, safe_unregister_classes
 from . import add_finish, bake_maps, clearance as clearance_op, reduce as reduce_op, retopo_native, thickness, uv_pack, uv_relax
 
@@ -215,6 +215,11 @@ def game_ready_steps(objs, S, low=0.0, high=1.0):
 
     def at(share):
         return low + (high - low) * share
+
+    wrong = {p for o in objs for p in sides.check(sides.family(o)[0])}
+    if wrong:
+        problems.append(f"{len(wrong)} patterns show the wrong side of their cloth. Turn them over in the "
+                        "Retopo & Finish panel, then do this again")
 
     # Each button's garment, before anything moves
     trims = []
@@ -420,9 +425,17 @@ class STITCHER_OT_make_game_ready(GameReadyOptions, bpy.types.Operator):
         return bool(_garments(context))
 
     def invoke(self, context, event):
+        for o in _garments(context):
+            sides.check(sides.family(o)[0])
         return context.window_manager.invoke_props_dialog(self, width=330)
 
     def draw(self, context):
+        wrong = {p for o in _garments(context) for p in sides.known(o)}
+        if wrong:
+            col = self.layout.column(align=True)
+            col.alert = True
+            col.label(text=f"{len(wrong)} patterns show the wrong side of their cloth", icon="ERROR")
+            col.label(text="Close this and press Turn Them Over first", icon="BLANK1")
         self.draw_options(context, self.layout)
 
     def execute(self, context):

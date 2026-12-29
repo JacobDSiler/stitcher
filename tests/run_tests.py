@@ -11,7 +11,7 @@ import unittest
 
 import bpy
 import numpy as np
-from mathutils import Vector
+from mathutils import Matrix, Vector
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [ROOT, os.path.join(ROOT, "tests")]
@@ -2063,6 +2063,273 @@ class GameReady(Case):
                     hits[y, x] += min(side) > 1e-3 or max(side) < -1e-3
         self.assertLessEqual((hits > 1).sum(), 2)
         self.assertAlmostEqual(area[1] / area[0], 0.25, 2)  # the inside at half the size
+
+    def lapel(self):
+        """A sheet hanging with its top folded over the front: 30 cm wide, the fold 10 cm deep."""
+        from stitcher import finish
+
+        line = [(0.0, z) for z in np.arange(0, 0.51, 0.025)]
+        line += [(-0.01 * np.sin(a), 0.5 + 0.01 * (1 - np.cos(a))) for a in (0.8, 1.6, 2.4)]
+        line += [(-0.02, z) for z in np.arange(0.5, 0.39, -0.025)]
+        line = np.array(line)
+        far = np.concatenate([[0], np.cumsum(np.linalg.norm(np.diff(line, axis=0), axis=1))])
+        co, uv, faces = [], [], []
+        for i, ((y, z), v) in enumerate(zip(line, far)):
+            for k in range(13):
+                co.append((k * 0.025, y, z))
+                uv.append((k * 0.025, v))
+                if i and k:
+                    n = len(co) - 1
+                    faces.append((n - 14, n - 13, n, n - 1))
+        me = bpy.data.meshes.new("Lapel")
+        me.from_pydata([tuple(map(float, c)) for c in co], [], faces)
+        me.uv_layers.new(name="UVMap").data.foreach_set("uv", np.array(uv)[np.array(faces).reshape(-1)].reshape(-1))
+        me.attributes.new("md_pattern", "INT", "FACE")
+        obj = bpy.data.objects.new("Lapel", me)
+        self.scene.collection.objects.link(obj)
+        bpy.context.view_layer.update()
+        select(obj)
+        return finish, obj
+
+    def test_hem_changes_sides_on_a_lapel(self):
+        """The front of the sheet is its right side. Folded over the front, one sees the
+        wrong side, so there the hem goes to the other one."""
+        from stitcher.operators import add_finish
+
+        finish, obj = self.lapel()
+        for turned in (False, True):  # it is about sides, not about the direction of a normal
+            if turned:
+                break
+            thin = add_finish.read(obj)
+            back = finish.folded_back(thin)
+            middle = np.array([p.center for p in obj.data.polygons])
+            self.assertTrue(back[middle[:, 1] < -0.015].all())
+            self.assertFalse(back[(middle[:, 1] > -0.005) & (middle[:, 2] < 0.4)].any())
+        bpy.ops.stitcher.add_finish()
+        settings = obj.stitcher_finish
+        settings.thickness, settings.edge = 2, "HEM"
+        kind, _width = add_finish._styles(obj, thin)
+        at = thin.co[thin.corner]
+        top = thin.free & (at[:, 1] < -0.015) & (thin.co[thin.corner[thin.next]][:, 1] < -0.015)
+        low = thin.free & (at[:, 2] < 0.3) & (at[:, 1] > -0.001)
+        self.assertEqual(set(kind[top]), {-finish.HEM})
+        self.assertEqual(set(kind[low]), {finish.HEM})
+        # The hem of the folded part lies between it and the front, out of sight
+        thin, done = add_finish.work_out(obj)
+        where = finish.place(done, thin.co, thin.normal)
+        hem = sorted({i for f, part in zip(done.faces, done.part) if part == finish.EDGE for i in f})
+        near = [i for i in hem if where[i][2] < 0.42 and where[i][1] < -0.005 and 0.05 < where[i][0] < 0.25]
+        self.assertGreater(len(near), 10)
+        self.assertGreater(min(where[i][1] for i in near), -0.0225)
+        self.assertAlmostEqual(max(where[i][1] for i in near), -0.02 + 0.003, 3)
+        for opening in settings.openings:
+            opening.side = "INSIDE"
+        kind, _width = add_finish._styles(obj, thin)
+        self.assertEqual(set(kind[top]), {finish.HEM})
+
+    def sewn_on_turned(self):
+        """The same sheet, its folded part a pattern of its own that is sewn on turned over:
+        its right side is what one sees, as on a real lapel."""
+        from stitcher import sides
+
+        finish, obj = self.lapel()
+        me = obj.data
+        back = np.array([p.center.y < -0.0095 for p in me.polygons])
+        me.attributes["md_pattern"].data.foreach_set("value", back.astype(np.int32))
+        sides._reverse(obj, [1])
+        return finish, sides, obj, back
+
+    def test_wrong_side_is_noticed(self):
+        """Folded over the front, a lapel shows its wrong side. Turned over it is right."""
+        finish, sides, obj, _back = self.sewn_on_turned()
+        self.assertEqual(sides.check(obj), [])
+        sides._reverse(obj, [1])
+        self.assertEqual(sides.check(obj), [1])
+        self.assertEqual(sides.known(obj), [1])
+        self.assertEqual(bpy.ops.stitcher.flip_patterns(which="WRONG"), {"FINISHED"})
+        self.assertEqual(sides.known(obj), [])
+        self.assertEqual(bpy.ops.stitcher.flip_patterns(which="WRONG"), {"CANCELLED"})
+        flat.selected.clear()
+        self.assertEqual(bpy.ops.stitcher.flip_patterns(), {"CANCELLED"})
+
+    def test_finish_across_turned_seam(self):
+        """Right side of one pattern sewn to the wrong side of another: the cloth is just as
+        thick there, closed, and what one sees has the full texture."""
+        from stitcher.operators import add_finish
+
+        finish, sides, obj, back = self.sewn_on_turned()
+        turned = sides.disagreeing(obj.data)
+        self.assertEqual(turned.sum(), 12)
+        self.assertTrue(all(obj.data.edges[i].use_edge_sharp for i in np.nonzero(turned)[0]))
+        before = [tuple(p.vertices) for p in obj.data.polygons]
+        for inside in ("FULL", "BAND", "NONE"):
+            for edge in ("RAW", "SOFT", "HEM", "ROLLED", "BOUND", "PIPED"):
+                with self.subTest(edge=edge, inside=inside):
+                    add_finish.add_finish(obj, 2.0, edge)
+                    settings = obj.stitcher_finish
+                    settings.inside, settings.band = inside, 3
+                    thin, done = add_finish.work_out(obj)
+                    self.assertEqual(thin.back.sum(), min(back.sum(), (~back).sum()))
+                    places = finish.place(done, thin.co, thin.normal)
+                    # the modifier does the same
+                    graph = bpy.context.evaluated_depsgraph_get()
+                    graph.update()
+                    seen = obj.evaluated_get(graph).data
+                    self.assertEqual(len(seen.vertices), done.points)
+                    co = np.array([v.co for v in seen.vertices])
+                    self.assertLess(np.abs(co - places).max(), 2e-4)
+                    # every pattern has its right side, where its own faces look
+                    normal = finish._unit(np.array([p.normal for p in seen.polygons]))
+                    outer = done.part == finish.OUTER
+                    self.assertEqual(sorted(done.source[outer].tolist()), list(range(len(before))))
+                    own = np.array([p.normal for p in obj.data.polygons])[done.source]
+                    self.assertGreater((normal * own).sum(1)[outer].min(), 0.8)
+                    inner = done.part == finish.INNER
+                    if inner.any():
+                        self.assertLess((normal * own).sum(1)[inner].max(), -0.8)
+                    # and lies a thickness from its inside, at the seam too
+                    middle = np.array([p.center for p in seen.polygons])
+                    base = np.array([p.center for p in obj.data.polygons])[done.source]
+                    self.assertGreater(((middle - base) * own).sum(1)[outer].min(), 0.0005)
+                    if inside == "FULL" and edge not in ("BOUND", "PIPED"):
+                        uses = {}
+                        for f in done.faces:
+                            for a, b in zip(f, f[1:] + f[:1]):
+                                uses[min(a, b), max(a, b)] = uses.get((min(a, b), max(a, b)), 0) + 1
+                        if edge == "RAW":
+                            self.assertEqual(set(uses.values()), {2})
+        self.assertEqual([tuple(p.vertices) for p in obj.data.polygons], before)  # the user's choice stays
+
+    def test_hem_lies_on_the_wrong_side(self):
+        """On both patterns the hem goes to the wrong side of their own cloth."""
+        from stitcher.operators import add_finish
+
+        finish, sides, obj, back = self.sewn_on_turned()
+        add_finish.add_finish(obj, 2.0, "HEM")
+        thin, done = add_finish.work_out(obj)
+        kind, _width = add_finish._styles(obj, thin)
+        self.assertTrue((kind[thin.free] > 0).all())
+        places = finish.place(done, thin.co, thin.normal)
+        own = np.array([p.normal for p in obj.data.polygons])[done.source]
+        base = np.array([p.center for p in obj.data.polygons])[done.source]
+        middle = np.array([places[f].mean(0) for f in done.faces])
+        flat_edge = (done.part == finish.EDGE) & (np.abs(base[:, 2] - 0.5) > 0.05) | \
+            (done.part == finish.EDGE) & (base[:, 2] < 0.45)
+        away = ((middle - base) * own).sum(1)[flat_edge]
+        self.assertLess(away.max(), 0.0015)
+        self.assertLess(away.min(), -0.0025)
+
+    def test_flip_sides(self):
+        """Only the picked pattern turns over, the retopo along with the garment, and all
+        that follows still works."""
+        from stitcher import sides
+
+        obj = self.imported()
+
+        def ways(o):
+            return sides.seen_from_behind(o)
+
+        self.assertEqual(ways(obj), set())  # as in MD
+        quads = self.retopo(obj)
+        select(obj)
+        flat.selected.clear()
+        flat.selected.add((obj.name, 0))
+        self.assertEqual(bpy.ops.stitcher.flip_patterns(), {"FINISHED"})
+        self.assertEqual((ways(obj), ways(quads)), ({0}, {0}))
+        select(quads)
+        flat.selected.clear()
+        flat.selected.add((quads.name, 0))
+        self.assertEqual(bpy.ops.stitcher.flip_patterns(), {"FINISHED"})
+        self.assertEqual((ways(obj), ways(quads)), (set(), set()))
+        select(obj)
+        self.assertEqual(bpy.ops.stitcher.flip_patterns(which="SEWN"), {"FINISHED"})
+        self.assertIn(1, ways(obj))
+        self.assertEqual(bpy.ops.stitcher.flip_patterns(which="SEWN"), {"FINISHED"})
+        self.assertEqual(bpy.ops.stitcher.flip_patterns(), {"FINISHED"})
+        bpy.ops.stitcher.one_click_sew()
+        bpy.ops.stitcher.add_mannequin(figure="MAN")
+        select(obj)
+        self.scene.stitcher_sim.distance = 30
+        self.assertEqual(bpy.ops.stitcher.simulate("EXEC_DEFAULT", frames=2), {"FINISHED"})
+        self.assertEqual(ways(obj), {0})
+        flat.selected.clear()
+        again = self.retopo(obj)
+        self.check_quads(again)
+        self.assertEqual(ways(again), {0})
+        self.assertTrue(sides.disagreeing(again.data).any())
+
+    def test_simulate_with_a_finish_on(self):
+        """The finish has more faces than the garment: buttons still find their cloth."""
+        obj = self.imported()
+        bpy.ops.stitcher.one_click_sew()
+        bpy.ops.stitcher.add_finish()
+        button = bpy.data.objects.new("Button", bpy.data.meshes.new("Button"))
+        self.scene.collection.objects.link(button)
+        button.parent = obj
+        face = obj.data.polygons[7]
+        button.matrix_world = obj.matrix_world @ Matrix.Translation(face.center)
+        bpy.context.view_layer.update()
+        self.scene.stitcher_sim.distance = 30
+        from stitcher.operators import simulate
+        corners = {child.name: at for child, _was, at in simulate.Session._riders(obj)}
+        from mathutils.geometry import closest_point_on_tri
+        spot = obj.matrix_world.inverted() @ button.matrix_world.translation
+        under = closest_point_on_tri(spot, *(obj.data.vertices[i].co for i in corners[button.name]))
+        self.assertLess((under - spot).length, 1e-4)
+        bpy.ops.stitcher.add_mannequin(figure="MAN")
+        select(obj)
+        self.assertEqual(bpy.ops.stitcher.simulate("EXEC_DEFAULT", frames=2), {"FINISHED"})
+
+    def test_collapsed_quads_open_again(self):
+        """Smoothing may not leave a face crushed to a point or folded over."""
+        from mathutils.bvhtree import BVHTree
+        from stitcher.operators import retopo_native
+
+        n = 9
+        flat_co = np.array([(x, y, 0.0) for y in range(n) for x in range(n)]) * 0.02
+        faces = [(y * n + x, y * n + x + 1, (y + 1) * n + x + 1, (y + 1) * n + x)
+                 for y in range(n - 1) for x in range(n - 1)]
+        uv = np.array([flat_co[v][:2] for f in faces for v in f]) * 0.3  # another scale
+        tree = BVHTree.FromPolygons(flat_co.tolist(), faces)
+        rim = np.array([x in (0, n - 1) or y in (0, n - 1) for y in range(n) for x in range(n)])
+        P = flat_co.copy()
+        for v in faces[36]:  # one quad crushed
+            P[v] = P[faces[36][0]] + (P[v] - P[faces[36][0]]) * 0.01
+        P[2 * n + 2] = P[2 * n + 4] + (0.004, 0, 0)  # and a point pulled across its neighbour
+        owner = np.zeros(len(P), int)
+
+        def smallest():
+            q = P[np.array(faces)]
+            return min(np.cross(q[:, (k + 1) % 4] - q[:, k], q[:, k - 1] - q[:, k])[:, 2].min()
+                       for k in range(4))
+
+        self.assertLess(smallest(), 1e-6)
+        self.assertEqual(retopo_native._unpinch(P, flat_co, faces, uv, {0: tree}, np.zeros(len(faces), int), owner, rim, {}), 0)
+        self.assertGreater(smallest(), 0.25 * 0.02 ** 2)
+        self.assertTrue((P[rim] == flat_co[rim]).all())
+
+    def test_small_gaps_get_no_hem(self):
+        obj = self.imported()
+        quads = self.retopo(obj)
+        bpy.ops.stitcher.add_finish()
+        settings = quads.stitcher_finish
+        settings.openings[0].length = 0.01
+        settings.edge = "HEM"
+        self.assertNotEqual(settings.openings[0].finish, "HEM")
+        self.assertTrue(all(o.finish == "HEM" for o in list(settings.openings)[1:]))
+
+    def test_sides_an_older_import_turned(self):
+        """Garments read by an older Stitcher get MD's sides back, and nothing else turns."""
+        from stitcher import sides
+
+        obj = self.imported()
+        self.assertEqual(sides.turned_by_import(obj), [])
+        sides._reverse(obj, [1, 2])
+        obj["md_flipped_patterns"] = [obj["md_pattern_names"][1]]  # 2 was turned by hand
+        del obj["stitcher_sides"]
+        self.assertEqual(sides.turned_by_import(obj), [1])
+        self.assertEqual(bpy.ops.stitcher.flip_patterns(which="MD"), {"FINISHED"})
+        self.assertEqual(sides.seen_from_behind(obj), {2})
 
     def test_final_mesh_keeps_weights(self):
         add_finish, quads, settings = self.finished("ROLLED")
