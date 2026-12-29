@@ -4,7 +4,7 @@ from .reg import safe_register_classes, safe_unregister_classes
 from . import flat
 from .drawing import _seam_color_name, paired_segments
 from .properties import resolve_segment_ref, get_seam_points_for_loop
-from .operators import flip_sides, wear_test
+from .operators import clearance, flip_sides, wear_test
 from .stitching import length_ratio
 
 
@@ -29,6 +29,7 @@ class STITCHER_PT_main(bpy.types.Panel):
         row.operator("stitcher.whole_garment", icon="CHECKMARK")
 
         layout.operator("stitcher.pattern_window", icon="UV", depress=bool(flat.windows()))
+        clearance.draw_button(layout, context)
 
         # Imports still being read
         from .operators.import_md import draw_jobs
@@ -146,7 +147,6 @@ class STITCHER_PT_retopo(bpy.types.Panel):
         row = layout.row(align=True)
         row.operator("stitcher.retopo_relax", text="Relax & Snap", icon="SNAP_ON")
         row.operator("stitcher.reduce_poly", text="Reduce", icon="MOD_DECIM")
-        layout.operator("stitcher.layer_clearance", icon="MOD_OFFSET")
         layout.prop(scene, "stitcher_show_advanced",
                     icon="TRIA_DOWN" if scene.stitcher_show_advanced else "TRIA_RIGHT", emboss=False)
         if scene.stitcher_show_advanced:

@@ -38,7 +38,14 @@ Marvelous Designer. Patterns are at true size, with their prints, seams and notc
 - B, N and M start Edit, Segment and Free Sewing. Start a seam in one view and finish it in the other.
 - Arranging the sheet never changes the garment or its UVs. Ctrl+Z works as usual.
 
-### Right side and wrong side
+### Layers
+
+Wearing a shirt under a coat? **Separate Layers** pushes the outer garments off the ones beneath, so nothing pokes
+through. The button is at the top of the Stitcher tab and in the right-click menu as soon as there are two garments on
+screen. It needs no selection, works out which garment is on top, sets the gap from the cloth's thickness, and takes
+buttons and finished meshes along. Make Game-Ready does the same by itself.
+
+## Right side and wrong side
 
 Every pattern has a right side, as in MD, and Stitcher keeps MD's own sides on import. The wrong side is hatched in the
 3D view and the 2D window; it is amber where a pattern shows nothing *but* its wrong side, which a game may not draw at

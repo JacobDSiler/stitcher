@@ -20,7 +20,7 @@ import numpy as np
 from bpy.props import BoolProperty, FloatProperty, IntProperty
 from mathutils import Vector
 from mathutils.bvhtree import BVHTree
-from .. import linalg
+from .. import finish, linalg, sides
 from ..reg import safe_register_classes, safe_unregister_classes
 
 
@@ -53,8 +53,37 @@ class _G:
         me.calc_loop_triangles()
         t = np.empty(len(me.loop_triangles) * 3, np.int32)
         me.loop_triangles.foreach_get("vertices", t)
-        self.tris = t.reshape(-1, 3)
+        self.tris = self._outwards(me, t.reshape(-1, 3))
         self.bvh = None
+
+    def _outwards(self, me, tris):
+        """Triangles that all face away from the body. The garment's own faces need not:
+        a lapel facing is sewn on turned over."""
+        if not len(tris):
+            return tris
+        count = len(me.polygons)
+
+        def get(items, name, size):
+            out = np.empty(size, np.int32)
+            items.foreach_get(name, out)
+            return out
+
+        face = get(me.loop_triangles, "polygon_index", len(tris))
+        pattern = sides.patterns_of(me) if "md_pattern" in me.attributes else np.zeros(count, np.int32)
+        area = np.empty(count, np.float32)
+        me.polygons.foreach_get("area", area)
+        back = finish.turned_over(
+            get(me.loops, "vertex_index", len(me.loops)).astype(np.int64), get(me.polygons, "loop_start", count),
+            get(me.polygons, "loop_total", count), np.maximum(pattern, 0), area)
+        tris = np.where(back[face][:, None], tris[:, ::-1], tris)
+        p = self.co[tris]
+        normal = np.cross(p[:, 1] - p[:, 0], p[:, 2] - p[:, 0])
+        away = p.mean(1) - (self.co.min(0) + self.co.max(0)) / 2
+        away[:, 2] = 0
+        away /= np.maximum(np.linalg.norm(away, axis=1, keepdims=True), 1e-12)
+        if float((normal * away).sum()) < -0.02 * float(np.linalg.norm(normal, axis=1).sum()):
+            tris = tris[:, ::-1]
+        return tris
 
     def build_bvh(self):
         self.bvh = BVHTree.FromPolygons([tuple(v) for v in self.co.tolist()],
@@ -287,8 +316,78 @@ def separate_layers(objs, gap_mm, max_push_mm=25.0, passes=8, smooth=6, unit=0.0
 # ---------------------------------------------------------------------------
 
 
-def _targets(context):
-    return [o for o in context.selected_objects if o.type == "MESH" and "stitcher_source" in o]
+def _final(obj):
+    """The final mesh that was made of a retopo, if it is on screen."""
+    made = bpy.data.objects.get(obj.name + "_Finished")
+    return made if made is not None and made.get("stitcher_finished") == obj.name and made.visible_get() else None
+
+
+def garments(context):
+    """The layers of the outfit: the selected garments, or all on screen if fewer than two
+    are selected. A final mesh stands for the retopo it was made of."""
+    found = [o for o in context.view_layer.objects if o.type == "MESH" and "stitcher_source" in o
+             and len(o.data.polygons) and (o.visible_get() or _final(o) is not None)]
+    chosen = [o for o in found if o.select_get() or (_final(o) is not None and _final(o).select_get())]
+    if len(chosen) >= 2:
+        return chosen
+    # Of several retopos of the same patterns only one can be meant: the picked or newest one
+    order = {o.name: i for i, o in enumerate(bpy.context.scene.objects)}
+    out, taken = [], set()
+    for o in sorted(found, key=lambda o: (o in chosen, order.get(o.name, 0)), reverse=True):
+        mine = {(o["stitcher_source"], p) for p in np.unique(sides.patterns_of(o.data)).tolist()} \
+            if "md_pattern" in o.data.attributes else {(o.name, 0)}
+        if not mine & taken:
+            taken |= mine
+            out.append(o)
+    return sorted(out, key=lambda o: o.name)
+
+
+def outfit(context):
+    """There is more than one garment, so layers are worth a button."""
+    seen = 0
+    for o in context.view_layer.objects:
+        if o.type == "MESH" and ("stitcher_finished" in o or "md_pattern" in o.data.attributes) and o.visible_get():
+            seen += 1
+            if seen > 1:
+                return True
+    return False
+
+
+def gap_for(objs):
+    """Room for the thickest cloth, and a millimetre of air."""
+    from . import add_finish
+    from .production import fabric_thickness
+
+    return round(max(o.stitcher_finish.thickness if add_finish.modifier_of(o) is not None else fabric_thickness(o)
+                     for o in objs) + 1.0, 1)
+
+
+def _world(obj):
+    co = np.empty(len(obj.data.vertices) * 3)
+    obj.data.vertices.foreach_get("co", co)
+    m = np.array(obj.matrix_world)
+    return co.reshape(-1, 3) @ m[:3, :3].T + m[:3, 3]
+
+
+def _buttons_of(objs):
+    """(button, its garment, the point beneath it) for the trims of these garments."""
+    from . import findings
+
+    mine = {}
+    for o in objs:
+        for name in (o.name, o["stitcher_source"], o.name + "_Finished"):
+            mine.setdefault(name, []).append(o)
+    points = {o.name: _world(o) for o in objs}
+    out = []
+    for f in findings._all_findings():
+        near = mine.get(f.parent.name if f.parent else "", [])
+        at = np.array(f.matrix_world.translation)
+        best = min(((float(((points[o.name] - at) ** 2).sum(1).min()), o.name) for o in near), default=None)
+        if best is not None:
+            point = int(((points[best[1]] - at) ** 2).sum(1).argmin())
+            out.append((f, bpy.data.objects[best[1]], point))
+            f["stitcher_garment"] = best[1]
+    return out, points
 
 
 def _unit(context):
@@ -296,10 +395,8 @@ def _unit(context):
 
 
 class STITCHER_OT_layer_clearance(bpy.types.Operator):
-    """Push outer garments away from the garments underneath so layers stop
-    poking through each other. Inner layers never move and the push fades out
-    smoothly, so each garment keeps its shape. Select all the garments of the
-    outfit first"""
+    """Push outer garments off the ones underneath, so that no layer pokes through. Works on all garments on screen,
+or on those selected. The innermost garment never moves"""
 
     bl_idname = "stitcher.layer_clearance"
     bl_label = "Separate Layers"
@@ -307,8 +404,8 @@ class STITCHER_OT_layer_clearance(bpy.types.Operator):
 
     gap_mm: FloatProperty(
         name="Layer Gap (mm)", default=3.0, min=0.0, max=30.0, precision=1,
-        description="Clear space between the surfaces of two stacked garments. Use the fabric "
-                    "thickness (it is split between the two layers) plus a little margin")
+        description="Clear space between the surfaces of two stacked garments. It starts at the "
+                    "thickness of the thickest cloth plus a millimetre")
     max_push_mm: FloatProperty(
         name="Max Push (mm)", default=25.0, min=1.0, max=200.0, precision=0,
         description="Never move a vertex further than this")
@@ -318,33 +415,85 @@ class STITCHER_OT_layer_clearance(bpy.types.Operator):
 
     @classmethod
     def poll(cls, context):
-        return len(_targets(context)) >= 2
+        return context.mode == "OBJECT"
 
-    def invoke(self, context, event):
-        return context.window_manager.invoke_props_dialog(self, width=300)
+    def invoke(self, context, _event):
+        objs = garments(context)
+        if len(objs) > 1:
+            self.gap_mm = gap_for(objs)
+        return self.execute(context)  # at once; the numbers can be changed afterwards
 
     def execute(self, context):
-        was = context.object.mode if context.object else "OBJECT"
-        if was != "OBJECT":
-            bpy.ops.object.mode_set(mode="OBJECT")
-        reps = separate_layers(_targets(context), self.gap_mm, self.max_push_mm,
-                               smooth=self.smooth, unit=_unit(context))
+        from mathutils import Matrix
+
+        from . import add_finish
+        from .production import _hold, prepare_for_export
+
+        objs = garments(context)
+        if len(objs) < 2:
+            waiting = [o for o in context.visible_objects
+                       if o.type == "MESH" and "md_layout_scale" in o and "stitcher_source" not in o]
+            self.report({"WARNING"}, f"Press Retopo on {waiting[0].name} first: layers are separated on the quads"
+                        if waiting and len(waiting) + len(objs) > 1 else "There is only one garment here")
+            return {"CANCELLED"}
+        buttons, before = _buttons_of(objs)
+        reps = separate_layers(objs, self.gap_mm, self.max_push_mm, smooth=self.smooth, unit=_unit(context),
+                               findings=[f for f, _o, _p in buttons] or None)
+        after = {o.name: _world(o) for o in objs}
+        for f, o, point in buttons:
+            step = after[o.name][point] - before[o.name][point]
+            if step.any():
+                f.matrix_world = Matrix.Translation(step) @ f.matrix_world
         moved = [r for r in reps if r["moved"]]
-        if not moved:
-            self.report({"INFO"}, "Layers already clear, nothing moved")
-        else:
-            self.report({"INFO"}, "Separated: " + "; ".join(
-                f"{r['name']} {r['before']} -> {r['after']} touching, up to {r['max_mm']:.1f} mm"
-                for r in moved))
+        active, chosen = context.view_layer.objects.active, list(context.selected_objects)
+        active, chosen = active.name if active else "", [o.name for o in chosen]
+        for r in moved:
+            o = bpy.data.objects[r["name"]]
+            if add_finish.modifier_of(o) is None:
+                continue
+            add_finish.refresh(o)
+            old = _final(o)
+            if old is not None:  # make it anew, with what hangs on it
+                hanging = list(old.children)
+                new = add_finish.realise(o)
+                prepare_for_export(new)
+                for child in hanging:
+                    _hold(child, new)
+        for o in context.view_layer.objects:
+            o.select_set(o.name in chosen)
+        if active in context.view_layer.objects:
+            context.view_layer.objects.active = context.view_layer.objects[active]
         left = sum(r["after"] for r in reps)
+        if not moved:
+            text = "Layers already clear, nothing moved"
+        else:
+            text = f"Gap {self.gap_mm:.1f} mm. " + "; ".join(
+                f"{r['name']} moved off {', '.join(r['inner'])}, up to {r['max_mm']:.1f} mm" for r in moved)
         if left:
-            self.report({"WARNING"}, f"{left} vertices still touch (raise Max Push or Layer Gap)")
+            text += f". {left} points still touch: raise Max Push"
+        self.report({"WARNING"} if left else {"INFO"}, text)
         return {"FINISHED"}
+
+
+def draw_button(layout, context, always=False):
+    if always or outfit(context):
+        layout.operator("stitcher.layer_clearance", icon="MOD_OFFSET")
+
+
+def _in_menu(self, context):
+    if context.mode == "OBJECT" and outfit(context):
+        draw_button(self.layout, context)
+        self.layout.separator()
 
 
 def register():
     safe_register_classes((STITCHER_OT_layer_clearance,))
+    bpy.types.VIEW3D_MT_object_context_menu.prepend(_in_menu)
 
 
 def unregister():
+    try:
+        bpy.types.VIEW3D_MT_object_context_menu.remove(_in_menu)
+    except (AttributeError, ValueError):
+        pass
     safe_unregister_classes((STITCHER_OT_layer_clearance,))

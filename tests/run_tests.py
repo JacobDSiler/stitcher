@@ -2318,6 +2318,65 @@ class GameReady(Case):
         self.assertNotEqual(settings.openings[0].finish, "HEM")
         self.assertTrue(all(o.finish == "HEM" for o in list(settings.openings)[1:]))
 
+    def tube(self, name, radius, facing=False):
+        """A sleeve round the z axis as a retopo garment; a strip of it may be sewn on turned over."""
+        from stitcher import sides
+
+        n, rows = 40, 11
+        co = [(radius * np.cos(a), radius * np.sin(a), z * 0.03)
+              for z in range(rows) for a in np.arange(n) * 2 * np.pi / n]
+        faces = [(z * n + k, z * n + (k + 1) % n, (z + 1) * n + (k + 1) % n, (z + 1) * n + k)
+                 for z in range(rows - 1) for k in range(n)]
+        me = bpy.data.meshes.new(name)
+        me.from_pydata([tuple(map(float, c)) for c in co], [], faces)
+        me.uv_layers.new(name="UVMap").data.foreach_set(
+            "uv", np.array([(k + (i in (1, 2)), z + (i > 1)) for z in range(rows - 1) for k in range(n)
+                            for i in range(4)], np.float32).reshape(-1) * 0.02)
+        me.attributes.new("md_pattern", "INT", "FACE").data.foreach_set(
+            "value", np.array([int(facing and k < 12) for _z in range(rows - 1) for k in range(n)], np.int32))
+        obj = bpy.data.objects.new(name, me)
+        obj["stitcher_source"] = name + " source"
+        self.scene.collection.objects.link(obj)
+        if facing:
+            sides._reverse(obj, [1])
+        bpy.context.view_layer.update()
+        return obj
+
+    def test_layers_separate_without_selecting(self):
+        """The outer garment moves off the inner one all round, also where a facing is sewn on
+        turned over; finished meshes and buttons come along."""
+        from stitcher.operators import add_finish, clearance
+
+        def radius(o):
+            return np.array([(o.matrix_world @ v.co).to_2d().length for v in o.data.vertices])
+
+        for facing in (False, True):
+            for name in ("Shirt", "Coat"):
+                for o in [o for o in bpy.data.objects if o.name.startswith(name)]:
+                    bpy.data.objects.remove(o)
+            shirt = self.tube("Shirt", 0.100)
+            self.assertFalse(clearance.outfit(bpy.context))
+            self.assertEqual(bpy.ops.stitcher.layer_clearance(), {"CANCELLED"})
+            coat = self.tube("Coat", 0.101, facing)
+            self.assertTrue(clearance.outfit(bpy.context))
+            bpy.ops.object.select_all(action="DESELECT")
+            add_finish.add_finish(coat, 2.0, "SOFT")
+            final = add_finish.realise(coat)
+            coat.hide_set(True)
+            child = bpy.data.objects.new("Hanging", None)
+            self.scene.collection.objects.link(child)
+            child.parent = final
+            self.assertEqual({o.name for o in clearance.garments(bpy.context)}, {"Shirt", "Coat"})
+            self.assertEqual(bpy.ops.stitcher.layer_clearance("INVOKE_DEFAULT"), {"FINISHED"})
+            self.assertAlmostEqual(radius(shirt).max(), 0.1, 5)  # the inner one never moves
+            # 2 mm of cloth and one of air
+            self.assertGreater(radius(coat).min(), 0.1025)
+            self.assertLess(radius(coat).max(), 0.106)
+            new = bpy.data.objects["Coat_Finished"]
+            self.assertGreater(radius(new).min(), 0.1012)
+            self.assertEqual(child.parent, new)
+            bpy.data.objects.remove(child)
+
     def test_sides_an_older_import_turned(self):
         """Garments read by an older Stitcher get MD's sides back, and nothing else turns."""
         from stitcher import sides
