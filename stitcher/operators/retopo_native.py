@@ -574,6 +574,23 @@ def build_retopo(A, density=None, edge_length=0.04, corner_angle=40.0, relax=12,
             corner_w.add(int(weld[lp[i]]))
             if len([j for j, v in enumerate(lp) if int(weld[v]) in corner_w]) >= 4:
                 break
+        # Those may have fallen on corners it had already: split the longest stretch
+        while True:
+            pos = [i for i, v in enumerate(lp) if int(weld[v]) in corner_w]
+            if len(pos) >= 4 or not pos:
+                break
+            best = None
+            for a, b in zip(pos, pos[1:] + [pos[0] + len(lp)]):
+                if b - a > 1:
+                    start, end = cum[a], cum[b % len(lp)] + (total if b >= len(lp) else 0)
+                    if best is None or end - start > best[0]:
+                        inner = [i % len(lp) for i in range(a + 1, b)]
+                        half = (start + end) / 2
+                        at = min(inner, key=lambda i: abs(cum[i] + (total if i < a else 0) - half))
+                        best = end - start, at
+            if best is None:
+                break
+            corner_w.add(int(weld[lp[best[1]]]))
 
     # --- segments & sides ------------------------------------------------
     pat_info = {}
@@ -611,7 +628,7 @@ def build_retopo(A, density=None, edge_length=0.04, corner_angle=40.0, relax=12,
         sides = [[], [], [], []]
         si = 0
         for sgi, sg in enumerate(segs):
-            while si < 3 and sg["a"] >= four2[si + 1]:
+            while si < len(four2) - 1 and sg["a"] >= four2[si + 1]:
                 si += 1
             sides[si].append(sgi)
         pat_info[p] = dict(loop=lp2, segs=segs, sides=sides)
@@ -634,6 +651,9 @@ def build_retopo(A, density=None, edge_length=0.04, corner_angle=40.0, relax=12,
     # and force odd counts on its neighbours: it is filled freely instead.
     filled = set()
     for p, info in pat_info.items():
+        if not all(info["sides"]):  # a triangle has no opposite sides
+            filled.add(p)
+            continue
         want = [sum(t_cnt[kid[info["segs"][g]["key"]]] for g in sd) for sd in info["sides"]]
         if any(max(x, y) > 1.8 * min(x, y) and abs(x - y) > 3 for x, y in ((want[0], want[2]), (want[1], want[3]))):
             filled.add(p)
@@ -772,8 +792,8 @@ def build_retopo(A, density=None, edge_length=0.04, corner_angle=40.0, relax=12,
                 ids_s.extend(ids_loop.tolist())
                 flat_s.extend(fl_loop.tolist())
                 c0 += nseg
-            side_ids.append(np.array(ids_s))
-            side_flat.append(np.array(flat_s))
+            side_ids.append(np.array(ids_s, dtype=np.int64))
+            side_flat.append(np.array(flat_s, dtype=float).reshape(-1, 2))  # a triangle has an empty side
 
         # boundary -> square, Tutte map
         Fp = F[fp == p]

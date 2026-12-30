@@ -2288,6 +2288,26 @@ class GameReady(Case):
         select(obj)
         self.assertEqual(bpy.ops.stitcher.simulate("EXEC_DEFAULT", frames=2), {"FINISHED"})
 
+    def test_three_cornered_pattern(self):
+        """A gusset has three corners, and so has no opposite sides."""
+        from stitcher.operators import retopo_native
+
+        for n in (1, 6):  # a single triangle, and one with points along its edges
+            row = [(x, y) for y in range(n + 1) for x in range(n + 1 - y)]
+            where = {c: i for i, c in enumerate(row)}
+            tris = [(where[x, y], where[x + 1, y], where[x, y + 1]) for x, y in row if x + y < n]
+            tris += [(where[x + 1, y], where[x + 1, y + 1], where[x, y + 1]) for x, y in row if x + y < n - 1]
+            flat_co = np.array(row, float) * 0.12 / n
+            count = len(row)
+            for density in (None, np.ones(count)):
+                made = retopo_native.build_retopo(dict(
+                    n=count, L=flat_co, P3=np.column_stack([flat_co, np.zeros(count)]), F=np.array(tris),
+                    pid=np.zeros(count, int), npat=1, weld=np.arange(count), source=np.arange(count)),
+                    density=density, edge_length=0.03)
+                area = sum(abs(sum(a[0] * b[1] - a[1] * b[0] for a, b in zip(f, [*f[1:], f[0]]))) / 2
+                           for f in made["face_uv"])
+                self.assertAlmostEqual(area, 0.0072, 4)
+
     def test_collapsed_quads_open_again(self):
         """Smoothing may not leave a face crushed to a point or folded over."""
         from mathutils.bvhtree import BVHTree
