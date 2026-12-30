@@ -267,6 +267,26 @@ def follow_renames(scene):
                 break
 
 
+def forget_stale(scene, obj):
+    """Drop records filed under this name that belong to another garment, deleted since.
+
+    Else a garment that gets the name of a deleted one would count as sewn already.
+    Every point has a number of its own, never given twice, so there is no doubt."""
+    from . import identity
+
+    if obj.mode == "EDIT":
+        return False
+    mine = [s for s in scene.stitcher.seam_segments if s.object_name == obj.name and len(s.vertices)]
+    if not mine:
+        return False
+    uids = identity.read_uids(obj)
+    known = set() if uids is None else set(uids.tolist())
+    if any(v.uid in known for s in mine for v in s.vertices):
+        return False
+    clear_objects(scene, [obj.name])
+    return True
+
+
 def clear_objects(scene, names):
     """Forget the outlines, segments and sewings of these objects only."""
     props = scene.stitcher

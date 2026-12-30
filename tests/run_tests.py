@@ -2462,6 +2462,35 @@ class GameReady(Case):
             finally:
                 recipe.put(s, before)
 
+    def test_same_name_again_is_sewn_again(self):
+        """A garment that takes the name of a deleted one does not count as sewn already."""
+        from stitcher import properties
+
+        obj = self.imported()
+        self.assertEqual(bpy.ops.stitcher.one_click_sew(), {"FINISHED"})
+        joined = len(obj.data.vertices)
+        bpy.data.objects.remove(obj)
+        obj = self.imported()
+        self.assertEqual(obj.name, "shirt")
+        self.assertGreater(len(obj.data.vertices), joined)
+        self.assertTrue(all(not p.is_sewn for p in properties.pairs_of(self.scene, obj)))
+        self.assertEqual(bpy.ops.stitcher.one_click_sew(), {"FINISHED"})
+        self.assertEqual(len(obj.data.vertices), joined)
+        obj.name = "Kept"  # another one may take its old name; its sewing stays its own
+        other = self.imported()
+        self.assertEqual(other.name, "shirt")
+        self.assertTrue(properties.pairs_of(self.scene, obj))
+        self.assertTrue(all(p.is_sewn for p in properties.pairs_of(self.scene, obj)))
+        # and the one button joins the seams before anything else
+        for o in list(bpy.data.objects):
+            bpy.data.objects.remove(o)
+        for density in ("NONE", "POSES"):
+            for o in list(bpy.data.objects):
+                bpy.data.objects.remove(o)
+            self.assertEqual(bpy.ops.stitcher.whole_garment(
+                "EXEC_DEFAULT", filepath=self.path, density=density, bake=False, add_thick=False), {"FINISHED"})
+            self.assertEqual(len(bpy.data.objects["shirt"].data.vertices), joined)
+
     def test_one_button_follows_the_settings(self):
         """Density, size, edges, maps and folder all reach the result."""
         for density in ("AUTO", "QUICK", "POSES"):

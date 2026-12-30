@@ -232,6 +232,7 @@ def run(context, obj, mode, source="AUTO", found=None):
     """
     scene = context.scene
     properties.follow_renames(scene)
+    properties.forget_stale(scene, obj)
     existing = properties.pairs_of(scene, obj)
     waiting = [p for p in existing if not p.is_sewn]
     if mode == "SEW" and waiting:

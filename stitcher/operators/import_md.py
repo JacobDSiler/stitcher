@@ -25,7 +25,7 @@ import numpy as np
 from bpy.props import BoolProperty, FloatProperty, IntProperty, StringProperty
 from bpy_extras.io_utils import ImportHelper
 
-from .. import drawing, fabrics, jobs, sides
+from .. import drawing, fabrics, jobs, properties, sides
 from ..reg import safe_register_classes, safe_unregister_classes
 
 MESH_EXTS = (".obj", ".fbx")
@@ -361,6 +361,7 @@ def add_garment(context, project, data):
     Returns (object, notes for the user)."""
     from . import findings, magic_run
 
+    properties.follow_renames(context.scene)  # before the new garment takes a name that has become free
     obj = create_garment(context, data)
     if data["seam_count"]:
         obj.stitcher_md_project = project

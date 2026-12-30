@@ -788,16 +788,13 @@ def whole_steps(project, S):
         raise RuntimeError("there is no garment in this file")
     yield jobs.Note("Building garment", 0.06)
     obj, notes = import_md.add_garment(bpy.context, project, data)
-    sewn = False
-
-    def sew():
-        if data["runs"] and not sewn:
-            magic_run.run(bpy.context, obj, "SEW")
-
-    if S.density == "POSES":  # it has to hang together before it can move
+    if data["runs"]:  # before all else: it has to hang together when it moves
         yield jobs.Note("Sewing", 0.07)
-        sew()
-        sewn = True
+        stats, *_rest = magic_run.run(bpy.context, obj, "SEW")
+        if stats is None or not stats.pairs:
+            raise RuntimeError("the seams from MD could not be sewn. Use Import MD Garment and Sew Garment to see why")
+        if stats.failed:
+            notes.append(f"{stats.failed} of {stats.failed + stats.pairs} seams could not be sewn")
     start = 0.08
     if S.density != "NONE":
         start = 0.3 if S.density == "POSES" else 0.12
@@ -813,8 +810,6 @@ def whole_steps(project, S):
     made = yield from retopo_native.retopo_steps(
         obj, edge_length=edge, relax=near["relax"], snap_iterations=near["snap_iterations"],
         density_boost=S.density_boost, low=start, high=start + 0.2)
-    yield jobs.Note("Sewing", start + 0.21)
-    sew()
     retopo_native.finish_retopo(obj, made)
     level, text = yield from game_ready_steps(made, S, start + 0.22, 1.0)
     return level, ". ".join([text, *notes])
