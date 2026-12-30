@@ -8,3 +8,11 @@ dist/
 .env.*
 !.env.example
 .autopush.stopped
+# Garments and exports may be bought work: never in the repository
+*.glb
+*.gltf
+*.fbx
+*.zprj
+*.zpac
+*.blend
+stitcher_bake/
