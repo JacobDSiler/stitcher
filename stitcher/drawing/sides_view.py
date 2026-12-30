@@ -107,7 +107,7 @@ def _draw():
     from . import wanted
 
     context = bpy.context
-    if not wanted(context) or not context.scene.stitcher.show_sides \
+    if not wanted(context) or not context.scene.stitcher.show_sides or bpy.app.is_job_running("OBJECT_BAKE") \
             or context.space_data.shading.type == "WIREFRAME":
         return
     objects = [o for o in context.visible_objects if o.type == "MESH" and o.mode == "OBJECT"
@@ -116,7 +116,8 @@ def _draw():
         return
     import gpu
 
-    graph = context.evaluated_depsgraph_get()
+    # As it is: bringing it up to date from here would wait for ever while something bakes
+    graph = context.view_layer.depsgraph
     gpu.state.blend_set("ALPHA")
     gpu.state.depth_test_set("LESS_EQUAL")
     try:

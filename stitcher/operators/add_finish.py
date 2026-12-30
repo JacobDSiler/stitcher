@@ -965,7 +965,12 @@ class STITCHER_OT_apply_finish(bpy.types.Operator):
         obj.hide_render = True
         new.select_set(True)
         context.view_layer.objects.active = new
-        self.report({"INFO"}, f"{new.name}: {len(new.data.polygons):,} faces")
+        source = context.view_layer.objects.get(obj.get("stitcher_source", ""))
+        if source is not None:  # it lies just beneath and would show through
+            source.hide_set(True)
+            source.hide_render = True
+        self.report({"INFO"}, f"{new.name}: {len(new.data.polygons):,} faces" + (
+            "" if any(new.data.materials) else ". White until it is baked: Bake and Texture, under Retopo & Finish"))
         return {"FINISHED"}
 
 
@@ -983,6 +988,7 @@ class STITCHER_PT_finish(bpy.types.Panel):
 
     bl_label = "Finish"
     bl_idname = "STITCHER_PT_finish"
+    bl_order = 1
     bl_parent_id = "STITCHER_PT_retopo"
     bl_space_type = "VIEW_3D"
     bl_region_type = "UI"
@@ -990,7 +996,7 @@ class STITCHER_PT_finish(bpy.types.Panel):
 
     @classmethod
     def poll(cls, context):
-        return _target(context) is not None
+        return _target(context) is not None and "stitcher_finished" not in context.active_object
 
     def draw(self, context):
         layout, obj = self.layout, context.active_object

@@ -297,7 +297,8 @@ on itself. Drag the cloth with the mouse. Space or this button keeps the result,
         if cls.active is not None:
             return True
         return (context.mode == "OBJECT" and obj is not None and obj.type == "MESH" and not drape.running
-                and "stitcher_source" not in obj and drape.BODY not in obj)
+                and "stitcher_source" not in obj
+            and "stitcher_finished" not in obj and drape.BODY not in obj)
 
     def execute(self, context):
         """From a script: simulate a number of frames, then stop."""
@@ -671,7 +672,8 @@ class STITCHER_PT_simulate(bpy.types.Panel):
     def poll(cls, context):
         obj = drape.meant(context)
         return STITCHER_OT_simulate.active is not None or (
-            obj is not None and obj.type == "MESH" and "stitcher_source" not in obj and drape.BODY not in obj)
+            obj is not None and obj.type == "MESH" and "stitcher_source" not in obj
+            and "stitcher_finished" not in obj and drape.BODY not in obj)
 
     def draw(self, context):
         layout, scene = self.layout, context.scene

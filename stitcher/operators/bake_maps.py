@@ -1193,9 +1193,8 @@ def _leave_edit_mode(context):
 
 
 class STITCHER_OT_bake_maps(bpy.types.Operator):
-    """Bake normal, AO, curvature, cavity, thickness, position and ID maps from the
-    MD garment onto the retopo mesh (UDIM-ready PNGs). Runs in the background: the
-    viewport stays usable and the status bar shows progress"""
+    """Bake the fabrics, normals and AO of the MD garment onto the selected retopo, and put them on it.
+Runs in the background; the status bar shows progress"""
 
     bl_idname = "stitcher.bake_maps"
     bl_label = "Bake Maps"
@@ -1284,7 +1283,9 @@ class STITCHER_OT_bake_maps(bpy.types.Operator):
             "cage_extrusion", "thickness_distance", "curvature_strength", "clean_normals", "margin",
             "layer_occlusion", "ao_floor")})
         P.maps = set(P.maps)
-        return jobs.start(context, "Baking", bake_steps(P, objs, outdir, was_edit), self.report)
+        from .production import bake_and_show
+
+        return jobs.start(context, "Baking", bake_and_show(P, objs, outdir, was_edit), self.report)
 
 
 def default_settings(maps, resolution):

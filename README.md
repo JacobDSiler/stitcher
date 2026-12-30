@@ -1,7 +1,7 @@
 # Stitcher
 
 Blender add-on that brings Marvelous Designer style sewing to Blender.
-It is being rebuilt after the original source was lost, so expect gaps.
+New here? Open the guide: `stitcher/guide/index.html`, or the book button in the Stitcher tab.
 
 **Works now:** importing `.zprj` and `.zpac` garments with their sewing and fabrics, Auto Sew, Segment Sewing,
 Free Sewing, M:N sewing, Edit Sewing, and quad retopo from UV islands.
@@ -114,8 +114,11 @@ follows armatures, shape keys and simulation, and can be changed or removed at a
 
 ## From MD file to game asset
 
-"MD File to Game Asset" imports a .zprj or .zpac, sews it, builds a low-poly quad mesh, packs the UVs
-and bakes the textures, with a progress bar and Esc to cancel.
+"MD to Game Asset" imports a .zprj or .zpac, sews it, plans where quads are needed, builds a low-poly quad mesh, finishes
+the edges, packs the UVs and bakes the textures, with a progress bar and an X to cancel. The gear beside it holds the
+settings. They are kept between sessions, in every file, and can be saved under names.
+
+The user guide is in `stitcher/guide/index.html`; the book button in the Stitcher tab opens it.
 
 ## Working on it
 

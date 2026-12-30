@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Stitcher guide</title>
+<meta name="claude:search" content="User guide for Stitcher, a Blender add-on that turns Marvelous Designer garments into game-ready meshes. Covers the one-button import and its saved settings, sewing, simulation, retopo, finish, baking, layers, export and troubleshooting, with panel screenshots and a search box. Denim blue with chalk-yellow stitching. Also: manual, documentation, help.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Outfit:wght@500;700&family=Atkinson+Hyperlegible:wght@400;700&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#131a30);--ink:light-dark(#18213f,#e9ecf7);--soft:light-dark(#53607f,#a9b3d0);--line:light-dark(#d5dbea,#2f3a5e);--denim:light-dark(#26397a,#1c2a5c);--chalk:#ffd94a;--red:light-dark(#c2352b,#ff8f7f);--link:light-dark(#26397a,#ffd94a)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.55 "Atkinson Hyperlegible",Verdana,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:Outfit,"Trebuchet MS",sans-serif;line-height:1.1;margin:0;text-wrap:balance}
+h1{font-size:clamp(34px,5vw,52px)}h2{font-size:clamp(26px,3.4vw,36px);margin-bottom:18px}h3{font-size:20px;margin:28px 0 8px}
+p,li,dd{max-width:68ch}p{margin:0 0 14px}ul,ol{margin:0 0 16px;padding-left:1.3em}li{margin-bottom:7px}
+a{color:var(--link)}img{max-width:100%;height:auto;display:block}
+b{font-weight:700}
+.band{padding:clamp(34px,5vw,68px) max(5vw,16px)}.in{max-width:1180px;margin:auto}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style></head><body>
+
+<style>
+header{background:var(--denim);color:#fff}header p{color:#dfe5fb;font-size:19px;margin:14px 0 0}
+.track{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:clamp(8px,2vw,28px);margin-top:clamp(24px,4vw,44px)}
+.track svg{width:100%;height:auto;display:block}.track h3{margin:10px 0 2px;font-size:18px}.track span{color:#cdd6f6;font-size:15px;line-height:1.4;display:block}
+.cloth{fill:#3f56a8;stroke:#fff;stroke-width:2.2;stroke-linejoin:round}.st{fill:none;stroke:var(--chalk);stroke-width:2.2;stroke-dasharray:6 5;stroke-linecap:round}.q{fill:none;stroke:#fff;stroke-width:1.1;opacity:.85}
+@media(max-width:640px){.track{grid-template-columns:repeat(2,minmax(0,1fr))}}
+</style>
+<header class="band"><div class="in">
+<h1>From MD pattern to finished game garment</h1>
+<p>Stitcher does the whole road with one button, or lets you stop at any step along it.</p>
+<div class="track">
+<div><svg viewBox="0 0 200 180" role="img" aria-label="Flat pattern pieces"><path class="cloth" d="M20 40h20q10 14 20 0h20l10 38-12 5v67H32V83L20 78z"/><path class="cloth" d="M120 30h36l22 62-46 0z"/><path class="cloth" d="M128 112h48v38h-48z"/><path class="st" d="M38 90v53M72 90v53M128 86h40"/></svg><h3>Import</h3><span>Patterns, seams and fabrics from the MD file</span></div>
+<div><svg viewBox="0 0 200 180" role="img" aria-label="A sewn garment"><path class="cloth" d="M66 24q34 20 68 0l44 26-18 44-20-10q4 40 8 72-48 14-96 0 4-32 8-72l-20 10-18-44z"/><path class="st" d="M60 32q6 30 0 52M140 32q-6 30 0 52M100 36v124"/></svg><h3>Sew and drape</h3><span>Joined along the seams, simulated if you like</span></div>
+<div><svg viewBox="0 0 200 180" role="img" aria-label="The garment as quads"><path class="cloth" d="M66 24q34 20 68 0l44 26-18 44-20-10q4 40 8 72-48 14-96 0 4-32 8-72l-20 10-18-44z"/><path class="q" d="M80 31q-6 60-8 128M100 34v131M120 31q6 60 8 128M60 58q40 10 80 0M60 84q40 10 80 0M57 110q43 12 86 0M54 134q46 13 92 0M44 38l-6 46M156 38l6 46"/></svg><h3>Retopo</h3><span>Clean quads, white until they are baked</span></div>
+<div><svg viewBox="0 0 200 180" role="img" aria-label="The finished garment"><path d="M66 24q34 20 68 0l44 26-18 44-20-10q4 40 8 72-48 14-96 0 4-32 8-72l-20 10-18-44z" fill="#d9574a" stroke="#fff" stroke-width="2.2" stroke-linejoin="round"/><path d="M52 156q48 14 96 0l-1-10q-47 13-94 0z" fill="#a93a30"/><path d="M118 40q18 50 14 108l14-3q-4-32-6-61l-4-50z" fill="#b8463a"/><path class="st" d="M54 142q46 13 92 0"/><circle cx="100" cy="66" r="4" fill="#fff"/><circle cx="100" cy="92" r="4" fill="#fff"/><circle cx="100" cy="118" r="4" fill="#fff"/></svg><h3>Finish and bake</h3><span>Thickness, hems, UVs, textures, final mesh</span></div>
+</div></div></header>
+
+<style>
+nav{border-bottom:1px solid var(--line);background:var(--bg);padding:10px max(5vw,16px);z-index:2}
+nav .in{display:flex;gap:18px;align-items:center}.scroll{overflow-x:auto}.links{display:flex;gap:18px;white-space:nowrap}.links a{flex:none;text-decoration:none;padding:11px 0;font-size:16px}
+#find{font:16px inherit;font-size:16px;min-height:44px;width:170px;flex:none;padding:0 12px;border:1.5px solid var(--soft);border-radius:6px;background:var(--bg);color:var(--ink)}
+:focus-visible{outline:3px solid var(--chalk);outline-offset:2px}
+@media(min-width:900px){nav{position:sticky;top:0}}
+#none{display:none}
+</style>
+<nav><div class="in"><input id="find" type="search" placeholder="Search the guide" aria-label="Search the guide"><div class="links scroll">
+<a href="#start">One button</a><a href="#white">Still white?</a><a href="#steps">Step by step</a><a href="#density">Density</a><a href="#finish">Finish</a><a href="#bake">Bake</a><a href="#layers">Layers and sides</a><a href="#sew">Sewing and patterns</a><a href="#sim">Simulation</a><a href="#export">Export</a><a href="#trouble">Troubleshooting</a><a href="#keys">Keys</a></div></div></nav>
+<main>
+<div id="none" class="band"><div class="in"><p>Nothing in the guide matches that. Try one word, such as “hem”, “UV” or “collar”.</p></div></div>
+
+<style>
+.two{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:clamp(24px,5vw,72px);align-items:start}
+.shot{border-radius:8px;border:1px solid var(--line);width:238px}.shots{display:flex;gap:16px;align-items:flex-start}
+figure{margin:0}figcaption{font-size:15px;color:var(--soft);margin-top:8px;max-width:238px}
+@media(max-width:760px){.two{grid-template-columns:minmax(0,1fr)}}
+.tint{background:light-dark(#eef1fb,#182242)}
+.stack{width:100%;border-collapse:collapse}.stack th,.stack td{text-align:left;vertical-align:top;padding:11px 16px 11px 0;border-bottom:1px solid var(--line)}.stack th{font-size:15px;color:var(--soft);font-weight:400}.stack td:first-child{font-weight:700;width:24%}
+@media(max-width:600px){.stack thead{display:none}.stack tr{display:block;border-bottom:1px solid var(--line);padding:10px 0}.stack td,.stack td:first-child{display:block;width:auto;border:0;padding:2px 0}}
+kbd{font:700 15px/1 Outfit,sans-serif;border:1.5px solid var(--soft);border-radius:5px;padding:3px 7px;white-space:nowrap}
+</style>
+<section id="start" class="band"><div class="in two"><div>
+<h2>One button, set up once</h2>
+<p>In the 3D view press <kbd>N</kbd> and open the <b>Stitcher</b> tab.</p>
+<ol>
+<li>Press the <b>gear</b> beside <b>MD to Game Asset</b>. Everything the button will do is listed there.</li>
+<li>Choose your retopo, finish, bake and export, or pick a set under <b>Saved Settings</b>.</li>
+<li>Press <b>MD to Game Asset</b> and pick a .zprj or .zpac file.</li>
+</ol>
+<p>A bar shows the progress, and you can keep looking around meanwhile. The result is a textured mesh called <b>&lt;name&gt;_Retopo_Finished</b>. The quads it was made from stay in the file, hidden.</p>
+<p><b>Your settings are kept</b> between sessions and shared by every Blender file. The same settings appear beside the file list when you pick the file, and in Make Game-Ready. A change in any of these places counts everywhere.</p>
+<h3>Saved Settings</h3>
+<p>The <b>+</b> saves the present settings under a name, for instance “Coats” or “Background crowd”. Three come with Stitcher:</p>
+<table class="stack"><thead><tr><th>Set</th><th>Retopo</th><th>Finish</th><th>Textures</th></tr></thead><tbody>
+<tr><td>Quick Look</td><td>2.5 cm quads, even</td><td>None</td><td>1K</td></tr>
+<tr><td>Game Garment</td><td>2.5 cm quads, Auto Density</td><td>Soft edges</td><td>2K</td></tr>
+<tr><td>Hero Close-up</td><td>1.5 cm quads, Simulate Poses</td><td>Turned hems</td><td>4K</td></tr></tbody></table>
+</div><figure><img class="shot" src="img/settings.png" alt="The settings of MD to Game Asset, opened with the gear"><figcaption>The gear opens the settings. The box under the button sums them up when it is closed.</figcaption></figure></div>
+<div class="in" style="margin-top:34px"><figure style="margin-bottom:30px"><img src="img/picker.png" alt="The file picker with the settings on its right side" style="border-radius:8px;border:1px solid var(--line)"><figcaption style="max-width:none">Your settings are beside the file list too. No sidebar there? Press N or the gear at its top right.</figcaption></figure><h3>What each setting does</h3>
+<table class="stack"><thead><tr><th>Setting</th><th>What it changes</th></tr></thead><tbody>
+<tr><td>Quads</td><td>How large the quads are. Small garments get smaller ones by themselves. My Own Size takes a size in mm and uses it as it is.</td></tr>
+<tr><td>Density</td><td>Where to spend more quads. See <a href="#density">Density</a>.</td></tr>
+<tr><td>Thickness and Edges</td><td>Real cloth thickness (from the MD fabric, a preset or your own), an edge type for every opening, and how far the inside reaches.</td></tr>
+<tr><td>Separate Layers</td><td>Pushes outer garments off inner ones if the file holds more than one.</td></tr>
+<tr><td>Buttons</td><td>Seats the buttons from MD on the finished garment. Shared Meshes keeps each button separate and light; One Mesh Per Garment joins them.</td></tr>
+<tr><td>Reduce Afterwards</td><td>Cuts the face count at the end. Open edges and texture borders stay.</td></tr>
+<tr><td>Bake Maps</td><td>Makes the textures and the material. Without it the result stays white.</td></tr>
+<tr><td>Texture Size, Maps</td><td>1K to 8K, and which maps. Metallic and Opacity are skipped when the fabric has none.</td></tr>
+<tr><td>UDIM Tiles</td><td>One tile per garment, instead of a texture set of its own for each.</td></tr>
+<tr><td>Keep Fabric Grain Upright</td><td>Pieces are only turned upside down in the UVs, never sideways. Turn it off to pack tighter.</td></tr>
+<tr><td>Export File, Folder</td><td>Writes an FBX or GLB beside the textures. An empty Folder means “stitcher_bake” next to your .blend file, or in Documents if that is not saved yet.</td></tr>
+</tbody></table></div></section>
+
+<section id="white" class="band" style="background:var(--chalk);color:#18213f"><div class="in two"><div>
+<h2>Is your garment still white?</h2>
+<p>A retopo is a bare mesh. It has no material until its maps are baked.</p>
+<ul><li><b>Final mesh selected:</b> press <b>Bake and Texture</b> under Retopo &amp; Finish.</li>
+<li><b>Quads selected:</b> press <b>Make Game-Ready</b>, or <b>Bake Maps</b> if you only want the textures. UVs are laid out for you if they never were.</li>
+<li><b>Nothing to press:</b> click the garment first. The panel always shows the tools for what is selected.</li></ul>
+<p><b>Dark patches on the white?</b> The original garment is still visible a millimetre beneath. Close its eye in the Outliner.</p>
+</div><img class="shot" src="img/bake.png" alt="The Bake Maps button under UVs, Bake and Material"></div></section>
+
+<section id="steps" class="band"><div class="in two"><div>
+<h2>Step by step instead</h2>
+<p>The line at the top of the Stitcher tab always names the next step for the object you have selected.</p>
+<ol>
+<li><b>Import MD Garment.</b> Brings in the garment, its seams and fabrics, with MD’s own right and wrong sides.</li>
+<li><b>Sew Garment.</b> Joins the patterns along the seams.</li>
+<li><b>Density</b>, if you want it. It has to come before the retopo.</li>
+<li><b>Retopo.</b> Quads that follow the cut of each pattern. The original is hidden, not deleted.</li>
+<li><b>Add Finish.</b> Thickness and edges, live: change them as long as you like.</li>
+<li><b>Make Game-Ready.</b> Lays out the UVs, bakes, builds the material and makes the final mesh.</li>
+</ol>
+<p>Want to change something after that? Select the final mesh and press <b>Back to the Quads</b>. The finish is still adjustable there. Make Game-Ready again replaces the final mesh.</p>
+</div><figure><img class="shot" src="img/retopo.png" alt="The panel with a retopo selected"><figcaption>With the quads selected: finish, UVs and bake together. Sewing makes room.</figcaption></figure></div></section>
+
+<section id="density" class="band tint"><div class="in"><h2>Density puts quads where they are needed</h2>
+<table class="stack"><thead><tr><th>Choice</th><th>Good for</th><th>How it knows</th></tr></thead><tbody>
+<tr><td>Even</td><td>Crowds, props, a quick look</td><td>Same size everywhere.</td></tr>
+<tr><td>Auto Density</td><td>Most garments</td><td>Looks at the shape: collars, folds, gathers. Takes seconds.</td></tr>
+<tr><td>Quick Estimate</td><td>A fast guess for animation</td><td>Bends the garment as if it were skin on the body.</td></tr>
+<tr><td>Simulate Poses</td><td>Garments that will be animated</td><td>Simulates the cloth through twelve poses, or your avatar’s own animation, and measures it. Takes minutes.</td></tr>
+<tr><td>Paint Density</td><td>Your own judgement</td><td>Weight paint on the original garment; also corrects the others. Step by step only.</td></tr></tbody></table>
+<p style="margin-top:18px">The last two automatic ones need a body. With the one button, the avatar in the MD file is used; if there is none, a mannequin is fitted. <b>Density Boost</b> sets how much finer the dense parts get.</p>
+<p>A denser map means more faces: roughly two to five times as many at the same quad size with Simulate Poses.</p></div></section>
+
+<section id="finish" class="band"><div class="in"><h2>Finish: thickness and sewn edges</h2>
+<p><b>Add Finish</b> is a modifier, so it follows armatures and shape keys and can be changed or removed at any time. Every opening of the garment is listed with an edge of its own.</p>
+<table class="stack"><thead><tr><th>Edge</th><th>Looks like</th><th>Width means</th></tr></thead><tbody>
+<tr><td>Raw Cut</td><td>Cut straight through. Cheapest.</td><td>–</td></tr><tr><td>Soft Edge</td><td>Rounded: felt, leather, a bagged-out lining.</td><td>–</td></tr>
+<tr><td>Turned Hem</td><td>Turned under and sewn down: coats, trousers, sleeves.</td><td>Depth of the hem</td></tr><tr><td>Rolled Hem</td><td>A thin cord, as on a silk scarf.</td><td>Size of the roll</td></tr>
+<tr><td>Bound</td><td>A tape folded round the edge.</td><td>How far the tape reaches in</td></tr><tr><td>Piped</td><td>A cord along the edge.</td><td>Size of the cord</td></tr></tbody></table>
+<ul style="margin-top:18px"><li><b>All Edges</b> sets every opening at once; then pick one in the list to give it another. The picked one lights up for three seconds.</li>
+<li>Hems go to the wrong side of the cloth. <b>Turned</b> can force them inside or outside.</li>
+<li>In Edit Mode, select open edges and press <b>New Opening from Selected Edges</b> to treat them on their own.</li>
+<li><b>Thinner in Tight Folds</b> keeps the two sides from cutting through each other.</li>
+<li><b>Make Final Mesh</b> turns it into a plain mesh, with weights and shape keys. Make Game-Ready does this for you.</li></ul></div></section>
+
+<section id="bake" class="band tint"><div class="in"><h2>UVs and textures</h2>
+<p>UVs start as the flat patterns, so the fabric’s weave stays straight. Edges continue their pattern as a strip; the inside gets islands of its own, half the size unless you change it.</p>
+<ul><li><b>Bake Maps</b> bakes from the original garment and puts the result on the quads.</li>
+<li><b>Material from Baked Maps</b> builds the material again from textures on disk, for example after you edited them.</li>
+<li><b>Pack UVs / UDIMs</b> and <b>Relax UV Stretch</b> are for laying out by hand. Bake again after either.</li>
+<li>If you change the thickness or the edges a lot, make it game-ready again, so that the UVs have room for the new edges.</li></ul></div></section>
+
+<section id="layers" class="band"><div class="in"><h2>Layers, and the right side of the cloth</h2>
+<h3>Separate Layers</h3><p>With two garments on screen, a button appears near the top of the tab and in the right-click menu. One click pushes the outer ones off those beneath. It needs a retopo of each garment, no selection, and leaves the innermost one alone. If some points still touch, raise <b>Max Push</b> in the box at the bottom left.</p>
+<h3>Right and wrong side</h3><p>Every pattern has a right side, as in MD. The wrong side is hatched grey in both views. <b>Amber</b> means that a pattern shows nothing but its wrong side, and a game engine may not draw it. The panel then lists those patterns, with <b>Turn Over</b>.</p>
+<p>To turn one yourself, click it, right-click, and choose <b>Flip Fabric Side (Normals)</b>. A lapel or collar facing is <i>meant</i> to be sewn on turned over, so its right side shows when it folds back.</p>
+<p><b>Turn All Faces Outwards</b>, in the import options, makes all faces agree across the seams. It turns lapels the wrong way, so leave it off.</p></div></section>
+
+<section id="sew" class="band tint"><div class="in two"><div><h2>Sewing and patterns</h2>
+<p>MD’s names and keys. Garments from MD arrive with their seams, so this is for changes and for patterns made in Blender.</p>
+<ul><li><b>Segment Sewing</b> <kbd>N</kbd>: click two edges, near the ends where the sewing should start.</li><li><b>Free Sewing</b> <kbd>M</kbd>: click, move along the outline, click; then the same on the other piece. Type a length in cm for an exact one.</li><li><b>Edit Sewing</b> <kbd>B</kbd>: click a sewing, drag its ends, reverse it with <kbd>Ctrl B</kbd>, or delete it.</li><li>Hold <kbd>Shift</kbd> on the second side to sew one piece to several.</li><li><b>Auto Sew</b> pairs edges that touch, without an MD file.</li></ul>
+<h3>2D Pattern Window</h3><p>The flat patterns beside the 3D view. Click one in either view to pick it in both. <b>Edit Pattern</b> <kbd>Z</kbd> moves points and edges, <b>Curve</b> <kbd>C</kbd> bends them, <kbd>X</kbd> adds a point. The garment re-drapes by itself, and mirrored pieces change along.</p>
+<p>Not possible yet: unfolding, mirroring, cutting a pattern in two, or drawing a new one.</p></div>
+<figure><img class="shot" src="img/sewing.png" alt="The Sewing panel"><figcaption>The Sewing panel shows while the original garment is selected.</figcaption></figure></div></section>
+
+<section id="sim" class="band"><div class="in"><h2>Simulation</h2>
+<ul><li>Press <b>Simulate</b> and pull the cloth with the mouse. <kbd>Space</kbd> keeps the result, <kbd>Esc</kbd> puts it back.</li>
+<li>No body? <b>Woman</b> or <b>Man</b> adds a plain mannequin, sized and posed to fit the garment.</li>
+<li>A garment from MD starts settled. Nothing moves until you pull it, reshape it or change its fabric.</li>
+<li>A smaller <b>Particle Distance</b> gives finer folds and takes longer, as in MD.</li></ul>
+<p>It is Stitcher’s own solver, not MD’s, so expect small differences. The avatar stands still while you simulate, and pieces that are only threaded or buckled together can come apart.</p></div></section>
+
+<section id="export" class="band tint"><div class="in"><h2>Into your engine</h2>
+<ol><li>Set <b>Export File</b> to FBX or GLB, or select the final mesh and its buttons and use Blender’s own export with “Selected Objects”.</li>
+<li>Choose the <b>_Finished</b> mesh, not the quads or the original.</li>
+<li><b>Unreal:</b> open the normal map there and tick <b>Flip Green Channel</b>. Blender bakes normals the OpenGL way and Unreal reads them the DirectX way. Unity and glTF read them as they are.</li>
+<li>Turn sRGB off for AO, Roughness, Metallic and Normal. Only Base Color uses it.</li></ol>
+<p>To animate it, bind the quads to your armature before Make Game-Ready; the weights are carried over to the final mesh.</p></div></section>
+
+<section id="trouble" class="band"><div class="in"><h2>Troubleshooting</h2>
+<table class="stack"><thead><tr><th>You see</th><th>Do this</th></tr></thead><tbody>
+<tr><td>A button is missing</td><td>Click the garment. The tools depend on whether the original, the quads or the final mesh is selected.</td></tr>
+<tr><td>Bent or star-shaped quads</td><td>Run Retopo again from the original. Very gathered cloth may keep a few; smaller quads help.</td></tr>
+<tr><td>A lapel or collar is amber</td><td>Press Turn Over. If the garment was imported before version 2.21, Use the Sides from MD does it exactly.</td></tr>
+<tr><td>One layer pokes through another</td><td>Separate Layers.</td></tr>
+<tr><td>The bake looks wrong in folds</td><td>In Bake Maps, lower Ray Distance if it picks up a neighbouring fold, or raise it if there are flat spots.</td></tr>
+<tr><td>“Even quads instead of …”</td><td>The density step could not run; the message says why. The garment was made without it.</td></tr>
+<tr><td>“Poses need a body”</td><td>Under Simulation press Woman or Man, or pick your own avatar.</td></tr>
+<tr><td>Coloured lines in the way</td><td>Display &gt; Show Overlays, or Blender’s own overlay button.</td></tr>
+<tr><td>It takes long</td><td>Progress is at the top of the tab, with an X to stop. 1K textures and Even density are quickest. A GPU enabled in Preferences &gt; System speeds up the bake.</td></tr></tbody></table></div></section>
+
+<section id="keys" class="band tint"><div class="in"><h2>Keys in the 2D Pattern Window</h2>
+<table class="stack"><tbody><tr><td><kbd>Click</kbd></td><td>Pick a pattern; Shift adds more</td></tr><tr><td><kbd>Right-click</kbd></td><td>Flip, edit and reset</td></tr><tr><td><kbd>G</kbd> <kbd>R</kbd></td><td>Move, turn (Ctrl for 15 degree steps)</td></tr><tr><td><kbd>Z</kbd> <kbd>C</kbd> <kbd>X</kbd></td><td>Edit Pattern, Curve, Add Point</td></tr><tr><td><kbd>B</kbd> <kbd>N</kbd> <kbd>M</kbd></td><td>Edit, Segment and Free Sewing</td></tr><tr><td><kbd>Home</kbd></td><td>Show everything</td></tr></tbody></table></div></section>
+</main>
+<footer class="band" style="background:var(--denim);color:#dfe5fb"><div class="in"><p style="margin:0">Guide for Stitcher 2.22. Stitcher is not affiliated with or endorsed by CLO Virtual Fashion.</p></div></footer>
+<script>{
+const box=document.getElementById('find'),parts=[...document.querySelectorAll('main section')],none=document.getElementById('none');
+box.addEventListener('input',()=>{const words=box.value.toLowerCase().split(/\s+/).filter(Boolean);let seen=0;
+for(const p of parts){const on=words.every(w=>p.textContent.toLowerCase().includes(w));p.style.display=on?'':'none';seen+=on}
+none.style.display=seen?'none':'block'});
+for(const a of document.querySelectorAll('.links a'))a.addEventListener('click',()=>{if(box.value){box.value='';box.dispatchEvent(new Event('input'))}});
+}</script></body></html>

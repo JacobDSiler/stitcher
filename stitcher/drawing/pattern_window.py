@@ -387,7 +387,7 @@ def _draw_names():
 
 def _draw_chosen():
     """In the 3D view: the patterns picked on the sheet, or here."""
-    if not flat.selected or not wanted(bpy.context):
+    if not flat.selected or not wanted(bpy.context) or bpy.app.is_job_running("OBJECT_BAKE"):
         return
     import gpu
     from gpu_extras.batch import batch_for_shader
@@ -406,7 +406,7 @@ def _draw_chosen():
             me = obj.data
             mine = [p for n, p in flat.selected if n == name]
             if g is None:  # a retopo
-                found = sides_view.triangles(obj, bpy.context.evaluated_depsgraph_get())
+                found = sides_view.triangles(obj, bpy.context.view_layer.depsgraph)
                 if found is None:
                     continue
                 pos = found[0][found[1][np.isin(found[2], mine)]]

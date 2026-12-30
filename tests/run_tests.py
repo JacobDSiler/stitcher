@@ -105,6 +105,14 @@ class Loading(Case):
         for op in sorted(named):
             self.assertTrue(hasattr(bpy.types, "STITCHER_OT_" + op), op)
 
+    def test_drawing_never_updates_the_scene(self):
+        """Doing so while a bake runs makes Blender wait for ever."""
+        folder = os.path.join(ROOT, "stitcher", "drawing")
+        for f in os.listdir(folder):
+            if f.endswith(".py"):
+                with open(os.path.join(folder, f), encoding="utf-8") as text:
+                    self.assertNotIn("evaluated_depsgraph_get", text.read(), f)
+
     def test_panels_draw(self):
         """Run every panel's draw code against real data."""
         a = grid("A", 4, 4)
@@ -2418,6 +2426,95 @@ class GameReady(Case):
         name = settings.openings[1].name
         bpy.ops.stitcher.find_openings()
         self.assertEqual([o.name for o in settings.openings if o.finish == "PIPED"], [name])
+
+    def test_settings_are_kept(self):
+        """What is chosen for the one button is there again next time, and in the dialogs."""
+        import tempfile
+        from unittest import mock
+        from stitcher import recipe
+        from stitcher.operators import production
+
+        s = recipe.current()
+        before = recipe.values(s)
+        with tempfile.TemporaryDirectory() as folder, mock.patch.dict(os.environ, STITCHER_SETTINGS=folder):
+            try:
+                recipe.put(s, recipe.BUILT_IN["Game Garment"])
+                self.assertFalse(os.path.exists(recipe.path()))  # only the user's own changes are written
+                s.density, s.edge, s.quality, s.maps = "POSES", "HEM", "HERO", {"NORMAL", "ID"}
+                s.folder = folder
+                self.assertEqual(bpy.ops.stitcher.save_recipe(name="Coats"), {"FINISHED"})
+                self.assertEqual(bpy.ops.stitcher.use_recipe(name="Quick Look"), {"FINISHED"})
+                self.assertEqual((s.density, s.quality, s.add_thick), ("NONE", "PREVIEW", False))
+                recipe.put(s, before)  # as after a restart
+                recipe.restore()
+                self.assertEqual((s.density, s.quality, s.add_thick), ("NONE", "PREVIEW", False))
+                bpy.ops.stitcher.use_recipe(name="Coats")
+                self.assertEqual((s.density, s.edge, s.quality, s.maps, s.folder),
+                                 ("POSES", "HEM", "HERO", {"NORMAL", "ID"}, folder))
+                self.assertIn("simulate poses", production.in_short(s))
+                bpy.ops.stitcher.forget_recipe(name="Coats")
+                self.assertNotIn("Coats", recipe.saved())
+                with open(recipe.path(), "w") as f:  # a broken file does no harm
+                    f.write("{")
+                recipe.restore()
+                recipe.put(s, {"density": "NO SUCH", "gone": 1, "edge": "RAW"})
+                self.assertEqual(s.edge, "RAW")
+            finally:
+                recipe.put(s, before)
+
+    def test_one_button_follows_the_settings(self):
+        """Density, size, edges, maps and folder all reach the result."""
+        for density in ("AUTO", "QUICK", "POSES"):
+            with self.subTest(density=density):
+                for o in list(bpy.data.objects):
+                    bpy.data.objects.remove(o)
+                bake = density == "AUTO"
+                folder = os.path.join(self.scene.stitcher_bake_dir, "mine")
+                self.assertEqual(bpy.ops.stitcher.whole_garment(
+                    "EXEC_DEFAULT", filepath=self.path, polycount="CUSTOM", edge_mm=30, density=density,
+                    density_boost=3, bake=bake, maps={"BASECOLOR"}, quality="PREVIEW", fabric="CUSTOM",
+                    thickness_mm=3, edge="HEM", inside="BAND", folder=folder), {"FINISHED"})
+                quads = bpy.data.objects["shirt_Retopo"]
+                self.assertAlmostEqual(quads.stitcher_finish.thickness, 3)
+                self.assertEqual((quads.stitcher_finish.edge, quads.stitcher_finish.inside), ("HEM", "BAND"))
+                self.assertIn("Density", bpy.data.objects["shirt"].vertex_groups)
+                self.assertIn("shirt_Retopo_Finished", bpy.data.objects)
+                if bake:
+                    self.assertEqual([f for f in os.listdir(folder) if f.endswith(".png")],
+                                     ["shirt_Retopo_BaseColor.1001.png"])
+                else:
+                    self.assertTrue(self.scene.stitcher_body.hide_get())
+                self.assertFalse(drape.running)
+
+    def test_bake_puts_the_result_on(self):
+        """Bake Maps alone: UVs that were never laid out are, and the garment is not white any more."""
+        from stitcher.operators import guide
+
+        quads = self.retopo(self.imported())
+        self.assertIn("white", " ".join(guide.next_step(bpy.context)[0]))
+        self.assertEqual(bpy.ops.stitcher.bake_maps(maps={"BASECOLOR"}, resolution="1024"), {"FINISHED"})
+        self.assertIn("stitcher_pack_cfg", quads)
+        self.assertTrue(guide.has_look(quads))
+
+    def test_the_way_back_from_the_final_mesh(self):
+        from stitcher.operators import add_finish, guide
+
+        quads = self.retopo(self.imported())
+        add_finish.add_finish(quads, 1.0, "SOFT")
+        final = add_finish.realise(quads)
+        quads.hide_set(True)
+        select(final)
+        self.assertIn("Bake", guide.next_step(bpy.context)[0][0])  # it is white
+        self.assertEqual(bpy.ops.stitcher.make_game_ready(quality="PREVIEW", maps={"BASECOLOR"}), {"FINISHED"})
+        final = bpy.data.objects["shirt_Retopo_Finished"]
+        self.assertTrue(guide.has_look(final))
+        self.assertTrue(quads.hide_get() and bpy.data.objects["shirt"].hide_get() and not final.hide_get())
+        select(final)
+        self.assertIn("Done", guide.next_step(bpy.context)[0][0])
+        self.assertEqual(bpy.ops.stitcher.back_to_quads(), {"FINISHED"})
+        self.assertEqual(bpy.context.active_object, quads)
+        self.assertTrue(final.hide_get())
+        self.assertTrue(os.path.isfile(guide.GUIDE))
 
     def test_whole_file_in_one_go(self):
         result = bpy.ops.stitcher.whole_garment("EXEC_DEFAULT", filepath=self.path, quality="PREVIEW")
