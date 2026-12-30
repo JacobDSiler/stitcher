@@ -9,7 +9,7 @@ from bpy.props import BoolProperty
 from .. import drawing, flat
 from ..picking import view_under_mouse
 from ..reg import safe_register_classes, safe_unregister_classes
-from . import flip_sides
+from . import flip_sides, mirror_patterns
 from .modal_tool import TOOL_KEYS, ViewportTool
 
 
@@ -200,8 +200,10 @@ class STITCHER_OT_pattern_menu(bpy.types.Operator):
     def invoke(self, context, event):
         view = view_under_mouse(context, event)
         found = _under(view) if view is not None and view.flat else None
+        mirror_patterns.pointed.clear()
         if found is not None:
             _choose(context, found[0].name, found[1], False)
+            mirror_patterns.point_at(*found, view.region.view2d.region_to_view(*view.mouse))
         bpy.ops.wm.call_menu(name="STITCHER_MT_pattern")
         return {"FINISHED"}
 
@@ -373,6 +375,7 @@ class STITCHER_PT_sheet(bpy.types.Panel):
         col.operator("stitcher.edit_pattern", text="Edit Curve (C)").mode = "CURVE"
         col.operator("stitcher.edit_pattern", text="Add Point (X)").mode = "ADD"
         layout.prop(context.scene.stitcher, "match_pieces")
+        mirror_patterns.draw_buttons(layout, context)
         layout.prop(context.scene.stitcher_sim, "follow")
         col = layout.column(align=True)
         col.scale_y = 1.3

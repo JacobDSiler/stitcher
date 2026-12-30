@@ -3,7 +3,7 @@
 import bpy
 import numpy as np
 
-from .. import drape, flat, sides
+from .. import drape, flat, mirror, sides
 from . import PLAIN_COLOR, SEAM_COLORS, paired_segments, version, wanted
 from . import sew_indicators, sides_view
 from .sew_indicators import GUIDE, HOVER, NEON, SECOND
@@ -266,9 +266,44 @@ def _draw_sheet():
                 line.uniform_float("lineWidth", props.line_width * width)
                 line.uniform_float("color", (*color, props.overlay_opacity))
                 batch.draw(line)
+    _draw_mirrors(scene, garments)
     _draw_tool(props)
     _draw_live(props)
     gpu.state.blend_set("NONE")
+
+
+def _draw_mirrors(scene, garments):
+    """A dashed line where the two halves of a pattern are linked, as on paper patterns."""
+    import gpu
+    from gpu_extras.batch import batch_for_shader
+
+    lines = []
+    for name, g in garments.items():
+        obj = scene.objects.get(name)
+        for k in mirror.links_of(obj) if obj is not None and mirror.LINKS in obj else ():
+            if k.a != k.b or k.a >= g.count or not g.used[k.a]:
+                continue
+            normal = mirror.normal_of(k.turn)
+            along = np.array([-normal[1], normal[0]])
+            foot = normal * float(k.shift @ normal) / 2 - g.centre[k.a]
+            mine = g.local[g.owner == k.a]
+            near = mine[np.abs((mine - foot) @ normal) < 0.03]
+            at = (near if len(near) else mine) @ along
+            low, high = at.min() - 0.012, at.max() + 0.012
+            base = foot - along * (foot @ along)
+            cuts = np.arange(low, high, 0.012)
+            ends = np.stack([cuts, np.minimum(cuts + 0.007, high)], 1).reshape(-1, 1)
+            turn, shift = g.matrices()
+            lines.append((base + ends * along) @ turn[k.a].T + shift[k.a])
+    if not lines:
+        return
+    pts = np.concatenate(lines)
+    line = gpu.shader.from_builtin("POLYLINE_UNIFORM_COLOR")
+    line.bind()
+    line.uniform_float("viewportSize", gpu.state.viewport_get()[2:])
+    line.uniform_float("lineWidth", 2.0)
+    line.uniform_float("color", (*SECOND[:3], 1.0))
+    batch_for_shader(line, "LINES", {"pos": np.c_[pts, np.zeros(len(pts))].astype(np.float32)}).draw(line)
 
 
 def _draw_tool(props):

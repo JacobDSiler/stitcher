@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Stitcher",
     "author": "Serpe",
-    "version": (2, 22, 3),
+    "version": (2, 23, 0),
     "blender": (4, 0, 0),
     "location": "View3D > Sidebar > Stitcher",
     "description": "Detect and visualize boundary seams for mesh stitching (Marvelous Designer workflow). Stable UID identity model.",
@@ -22,7 +22,7 @@ from .data import sew_pairs as data_sew_pairs
 from .drawing import pattern_window as sheet_drawing, sew_indicators, sides_view
 from .operators import (
     add_finish, add_mannequin, bake_maps, clearance, deform_density, edit_pattern, edit_sewing, export_pdf, findings, flip_sides, free_sewing, garments, guide,
-    import_md, magic_run, pattern_window, production, reduce, retopo, retopo_native, retopo_prep, sew_free,
+    import_md, magic_run, mirror_patterns, pattern_window, production, reduce, retopo, retopo_native, retopo_prep, sew_free,
     sew_group, simulate, thickness, uv_pack, uv_relax,
     wear_test,
 )
@@ -31,7 +31,7 @@ _MODULES = (
     jobs, operators, pairing_ops, sew_free, sew_group, edit_sewing, free_sewing,
     panels, import_md, magic_run, simulate, add_mannequin, retopo, retopo_prep, retopo_native, garments, uv_pack,
     bake_maps, thickness, add_finish, flip_sides, uv_relax, production, reduce, clearance, deform_density, wear_test, findings,
-    export_pdf, edit_pattern, pattern_window, guide, toolbar,
+    export_pdf, mirror_patterns, edit_pattern, pattern_window, guide, toolbar,
 )
 
 

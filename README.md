@@ -70,6 +70,17 @@ Press Z over the 2D window (Edit Pattern) or C (Curve).
 - "3D Follows 2D" re-drapes the garment by itself. While Simulate runs, it follows as you drag.
 - Sewing, internal seams such as pockets, and the scale of the print are kept.
 
+### Unfold and Symmetrize
+
+Right-click in the 2D window.
+
+- **Unfold at This Edge** mirrors a pattern over a straight edge, so half a front becomes a whole one, sewing included.
+- **Symmetrize** gives a piece worn across the middle two equal halves (the half you click stays), or makes the piece on
+  the other side of the body like this one. If there is none, it makes one and sews it on.
+- Mirrored cloth stays linked: points, edges, curves and added points change on both sides. A dashed line shows the
+  mirror. **Remove Mirror Link** ends it.
+- What cannot be mirrored is refused with the reason, and nothing is changed.
+
 A pattern can't be cut in two or drawn from scratch there yet, and a corner whose removal would change most of
 the pattern is refused.
 

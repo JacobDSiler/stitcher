@@ -21,7 +21,7 @@ import stitcher  # noqa: E402
 
 stitcher.register()
 
-from stitcher import avatar, detection, drape, drawing, flat, identity, outline, picking, properties, reshape, stitching  # noqa: E402
+from stitcher import avatar, detection, drape, drawing, flat, identity, outline, picking, properties, reshape, stitching, mirror  # noqa: E402
 from stitcher.operators import edit_sewing, magic_run, toggle_point  # noqa: E402
 
 
@@ -1734,6 +1734,165 @@ class Reshaping(SimulationCase):
         step = g.local - edit.start
         self.assertAlmostEqual(step[g.owner == 0, 0].max(), 0.05, 4)
         self.assertAlmostEqual(step[g.owner == 1, 0].min(), -0.05, 3)
+
+    # -- mirrored cloth --------------------------------------------------
+
+    def half(self):
+        """Half a tube: half a front and half a back, open in the middle of the body."""
+        path = os.path.join(tempfile.mkdtemp(), "half.zprj")
+        fake_md.write(path, fake_md.build_half)
+        bpy.ops.stitcher.import_md("EXEC_DEFAULT", filepath=path)
+        return bpy.context.active_object
+
+    def now(self, obj):
+        return flat.sheet(self.scene)[obj.name]
+
+    def upright(self, obj, pattern, x):
+        """(border, edge) of the long upright edge at the left (-1) or right (1)."""
+        outline = reshape.Outline(self.now(obj), pattern, self.scene.stitcher)
+        ends = [(k, outline.garment.local[outline.edge(0, k)]) for k in range(len(outline.points[0]))]
+        return 0, max(ends, key=lambda e: np.ptp(e[1][:, 1]) + x * e[1][:, 0].mean())[0]
+
+    def unfold(self, obj, pattern, x, **options):
+        border, edge = self.upright(obj, pattern, x)
+        return bpy.ops.stitcher.unfold(name=obj.name, pattern=pattern, border=border, edge=edge, **options)
+
+    def alike(self, obj, pattern, within=2e-4):
+        """Both halves of a linked pattern are mirror images."""
+        g = self.now(obj)
+        link, = (k for k in mirror.links_of(obj) if k.a == k.b == pattern)
+        places = mirror.layout(g)[mirror._outer(g, pattern)]
+        self.assertLess(mirror._apart(link(places), places).max(), within)
+
+    def test_unfold(self):
+        obj = self.half()
+        count = len(obj.data.vertices)
+        self.assertEqual(self.unfold(obj, 0, 1), {"FINISHED"})
+        g = self.now(obj)
+        np.testing.assert_allclose((g.high - g.low)[0], (0.3, 0.4), atol=1e-4)
+        self.assertEqual(len(obj.data.vertices), count + count // 2 - 13)  # one piece, joined at the fold
+        self.assertFalse(obj.data.validate())
+        co = np.array([v.co for v in obj.data.vertices])
+        self.assertAlmostEqual(co[:, 0].min(), -co[:, 0].max(), 4)  # worn on the other side
+        flat_ = mirror.layout(g)
+        world = mirror.world(obj, g)
+        for a, b in ((0, 1), (1, 2)):  # and neither stretched nor turned inside out
+            np.testing.assert_allclose(np.linalg.norm(world[g.tris[:, a]] - world[g.tris[:, b]], axis=1),
+                                       np.linalg.norm(flat_[g.tris[:, a]] - flat_[g.tris[:, b]], axis=1), rtol=0.03)
+        signs = reshape._signed(g.local[g.tris])
+        self.assertTrue((signs > 0).all() or (signs < 0).all())
+        out = np.array([p.normal.dot(p.center.xy.to_3d()) for p in obj.data.polygons])
+        self.assertTrue((out > 0).all() or (out < 0).all())
+        self.assertEqual(len(self.scene.sew_pairs), 1)  # half a back has no other side
+        self.alike(obj, 0)
+        # With the back unfolded too, its new side is sewn to that of the front
+        self.assertEqual(self.unfold(obj, 1, -1), {"FINISHED"})
+        self.assertEqual(len(self.scene.sew_pairs), 2)
+        bpy.ops.stitcher.one_click_sew()
+        self.assertTrue(all(p.is_sewn for p in self.scene.sew_pairs))
+        self.assertEqual(len(detection.boundary_loops(obj)), 2)  # a tube: open above and below
+        # and it still becomes quads
+        bpy.ops.stitcher.retopo_native("EXEC_DEFAULT", edge_length=0.04)
+        self.assertTrue(any("stitcher_source" in o for o in bpy.data.objects))
+
+    def test_unfold_says_why_not(self):
+        obj = self.half()
+        with self.assertRaisesRegex(mirror.Refused, "sewn to another"):
+            g = self.now(obj)
+            mirror.unfold(bpy.context, obj, g, reshape.Outline(g, 0), *self.upright(obj, 0, -1))
+        g = self.now(obj)
+        outline = reshape.Outline(g, 0)
+        border, edge = self.upright(obj, 0, 1)
+        edit = reshape.Edit(obj, g, outline, border, outline.follow_curve(border, edge, 0.5), False)
+        edit.move((0.03, 0))
+        edit.keep(obj)
+        with self.assertRaisesRegex(mirror.Refused, "bends by 3.0 cm"):
+            mirror.fold_at(obj, self.now(obj), reshape.Outline(self.now(obj), 0), border, edge)
+        count = len(obj.data.vertices)
+        self.assertEqual(bpy.ops.stitcher.unfold(name=obj.name, pattern=0, border=border, edge=edge), {"CANCELLED"})
+        self.assertEqual(len(obj.data.vertices), count)
+
+    def test_linked_halves_change_together(self):
+        obj = self.half()
+        self.unfold(obj, 0, 1)
+        g = self.now(obj)
+        self.edit(obj, g, 0, [(0.15, -0.2)], (0.04, -0.05))
+        self.alike(obj, 0)
+        np.testing.assert_allclose((g.high - g.low)[0], (0.38, 0.45), atol=1e-3)
+        # A point on the mirror line follows the hand along it, once, and not across
+        outline = reshape.Outline(g, 0)
+        g, place = reshape.add_point(self.scene, obj, g, outline, outline.nearest((0.0, -9.0))[0], False)
+        outline = reshape.Outline(g, 0)
+        was = g.local[place].copy()
+        edit = reshape.Edit(obj, g, outline, 0, outline.follow_points(0, {outline.find(place)[1]}), False)
+        edit.move((0.03, -0.02))
+        np.testing.assert_allclose(g.local[place] - was, (0, -0.02), atol=1e-4)
+        edit.keep(obj)
+        self.alike(obj, 0)
+        # A point added on one side comes on the other as well, and goes there too
+        outline = reshape.Outline(g, 0)
+        count = len(outline.points[0])
+        spot, _far = outline.nearest((0.2, 0.03))
+        g, _place = reshape.add_point(self.scene, obj, g, outline, spot, False)
+        outline = reshape.Outline(g, 0)
+        self.assertEqual(len(outline.points[0]), count + 2)
+        i, k = outline.find(_place)
+        reshape.remove_point(self.scene, obj, g, outline, i, k, False)
+        self.assertEqual(len(reshape.Outline(self.now(obj), 0).points[0]), count)
+        flat.selected.add((obj.name, 0))
+        bpy.ops.stitcher.unlink_patterns()
+        self.assertEqual(mirror.links_of(obj), [])
+
+    def test_symmetrize_halves(self):
+        obj, g = self.shirt()
+        for step, keep in (((0.05, -0.03), (-1, 0)), ((0.02, 0.04), (1, 0))):
+            shape = g.local[reshape.Outline(g, 0).runs[0]]
+            low = shape[np.lexsort((shape[:, 0], np.round(shape[:, 1], 2)))]
+            self.edit(obj, g, 0, [tuple(low[-1])], step)  # one shoulder is off now
+            before = mirror.layout(g)[g.owner == 0]
+            place = g.centre[0] + np.array(keep) * 0.05
+            self.assertEqual(bpy.ops.stitcher.symmetrize(name=obj.name, pattern=0, place=place), {"FINISHED"})
+            g = self.now(obj)
+            self.alike(obj, 0)
+            after = mirror.layout(g)[g.owner == 0]
+            side = (after - g.centre[0])[:, 0] * keep[0] > 0.02
+            np.testing.assert_allclose(after[side], before[side], atol=6e-3)  # that half stayed
+            bpy.ops.stitcher.symmetrize(name=obj.name, pattern=0, place=place)
+            np.testing.assert_allclose(mirror.layout(self.now(obj))[g.owner == 0], after, atol=1e-3)
+            mirror.unlink(obj, [0])
+        self.assertEqual(len(self.scene.sew_pairs), 3)
+
+    def test_symmetrize_makes_the_other_piece(self):
+        obj = self.half()
+        self.unfold(obj, 0, 1)
+        bpy.ops.stitcher.symmetrize(name=obj.name, pattern=1)
+        g = self.now(obj)
+        self.assertEqual(g.count, 3)
+        self.assertEqual(g.names[2], "Back (Mirrored)")
+        self.assertFalse(((g.low[2] < g.high[:2]) & (g.high[2] > g.low[:2])).all(1).any())  # beside the others
+        x = mirror.world(obj, g)[g.owner == 2, 0]
+        self.assertLess(x.max(), 1e-4)
+        self.assertEqual(len(self.scene.sew_pairs), 2)  # sewn to the other side of the front
+        self.assertFalse(obj.data.validate())
+        # Linked: changing the copy changes the first one
+        low = (g.high - g.low)[2]
+        self.edit(obj, g, 2, [(-0.075, -0.2), (0.075, -0.2)], (0, -0.1))
+        np.testing.assert_allclose((g.high - g.low)[1:], [low + (0, 0.1)] * 2, atol=1e-3)
+        # Again: nothing new is made
+        bpy.ops.stitcher.symmetrize(name=obj.name, pattern=1)
+        self.assertEqual(self.now(obj).count, 3)
+
+    def test_symmetrize_matches_a_pair(self):
+        obj = self.half()
+        bpy.ops.stitcher.symmetrize(name=obj.name, pattern=0)
+        mirror.store(obj, [])
+        g = self.now(obj)
+        self.edit(obj, g, 2, [(-0.075, 0.2)], (-0.005, 0.015))
+        bpy.ops.stitcher.symmetrize(name=obj.name, pattern=0)  # the left one becomes like this one
+        g = self.now(obj)
+        self.assertEqual(g.count, 3)
+        np.testing.assert_allclose((g.high - g.low)[2], (g.high - g.low)[0], atol=1e-3)
+        self.assertEqual([(k.a, k.b) for k in mirror.links_of(obj)], [(0, 2)])
 
     def test_folding_over_is_stopped(self):
         obj, g = self.shirt()

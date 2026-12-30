@@ -237,6 +237,29 @@ def _off(points, closed):
     return float(np.sqrt(((d - along * t[:, :, None]) ** 2).sum(2)).min(1).max())
 
 
+def twins_of(obj, garment, pattern, outline=None, match=True):
+    """All that changes along with a pattern: [(pattern, turn, shift)], which take its
+    ``local`` places to theirs. What is linked always does, its own other half included;
+    with ``match`` so do pieces cut the same."""
+    from . import mirror
+
+    out = [(k.b, *mirror.local(garment, k)) for k in mirror.group(obj, pattern)]
+    if match:
+        done = {p for p, *_r in out} | {pattern}
+        for p, flip in matching(obj, garment, pattern, outline):
+            if p in done:
+                continue
+            turn = np.diag([-1.0 if flip else 1.0, 1.0])
+            out.append((p, turn, np.zeros(2)))
+            done.add(p)
+            for k in mirror.group(obj, p):  # and what is linked to that
+                if k.b not in done or k.b == p:
+                    t, s = mirror.local(garment, k)
+                    out.append((k.b, t @ turn, s))
+                    done.add(k.b)
+    return out
+
+
 def matching(obj, garment, pattern, outline=None):
     """Other patterns cut the same, or mirrored: [(pattern, mirrored)]."""
     outline = outline or Outline(garment, pattern)
@@ -265,12 +288,12 @@ def matching(obj, garment, pattern, outline=None):
     return out
 
 
-def copy_field(garment, pattern, used, value, other, mirrored):
-    """The same field on a matching pattern."""
+def copy_field(garment, pattern, used, value, other, turn, shift):
+    """The same field on a pattern that changes along."""
     t = garment.tris[garment.tri_owner == pattern]
     local = np.searchsorted(used, t)
     theirs = np.unique(garment.tris[garment.tri_owner == other])
-    points = garment.local[theirs] * ((-1, 1) if mirrored else (1, 1))
+    points = (garment.local[theirs] - shift) @ linalg.inv(turn).T
     which, share, _off = _where(points, garment.local[used], local)
     share = np.clip(share, 0, 1)
     share /= share.sum(1, keepdims=True)
@@ -289,13 +312,13 @@ class Edit:
     def __init__(self, obj, garment, outline, border, follow, match=True):
         self.name, self.garment = obj.name, garment
         rim, still = outline.runs[border], outline.inner
-        twins = matching(obj, garment, outline.pattern, outline) if match else []
+        twins = twins_of(obj, garment, outline.pattern, outline, match)
 
         def field(places, value, even=0):
             used, value = spread(garment, outline.pattern, places, value, even)
-            parts = [(outline.pattern, used, value, False)]
-            for p, mirrored in twins:
-                parts.append((p, *copy_field(garment, outline.pattern, used, value, p, mirrored), mirrored))
+            parts = [(outline.pattern, used, value, np.eye(2))]
+            for p, turn, shift in twins:
+                parts.append((p, *copy_field(garment, outline.pattern, used, value, p, turn, shift), turn))
             return parts
 
         # As in MD, what is sewn inside the pattern stays put. Only when the edge
@@ -318,13 +341,15 @@ class Edit:
 
     @property
     def patterns(self):
-        return [p for p, *_rest in self.parts]
+        return sorted({p for p, *_rest in self.parts})
 
     def _at(self, step):
-        out = self.start.copy()
-        for _p, used, value, mirrored in self.parts:
-            out[used] += value[:, None] * (np.asarray(step) * ((-1, 1) if mirrored else (1, 1)))
-        return out
+        move, much = np.zeros_like(self.start), np.zeros(len(self.start))
+        for _p, used, value, turn in self.parts:
+            move[used] += value[:, None] * (turn @ np.asarray(step, float))
+            much[used] += np.abs(value)
+        # On a mirror line both hands pull at the same point
+        return self.start + move / np.maximum(much, 1)[:, None]
 
     def move(self, step):
         """Follow the hand to ``step`` metres from the start. Stops short where the
@@ -496,50 +521,51 @@ def add_point(scene, obj, garment, outline, spot, match=True):
         return garment.local[s[0]] * (1 - s[2]) + garment.local[s[1]] * s[2]
 
     spots = [(outline.pattern, spot)]
-    for p, mirrored in matching(obj, garment, outline.pattern, outline) if match else ():
-        there, far = Outline(garment, p).nearest(local(spot) * ((-1, 1) if mirrored else (1, 1)))
-        if far < 0.004:
+    for p, turn, shift in twins_of(obj, garment, outline.pattern, outline, match):
+        there, far = Outline(garment, p).nearest(turn @ local(spot) + shift)
+        new = all(q != p or np.linalg.norm(local(there) - local(other)) > 0.004 for q, other in spots)
+        if far < 0.004 and new:
             spots.append((p, there))
     live = obj.name in drape_running()
     if live:
         history.append(Record(obj, garment, garment.local.copy()))
     # In a fine, heavy mesh the nearest vertex is near enough, and seconds faster
     fine = 0.003 if len(obj.data.vertices) > 100000 else 0.0015
-    ready, splits = [], {}  # (pattern, vertex); (vertex, vertex) -> (share, patterns)
-    for p, (a, b, t) in spots:
+    ready, splits = [], {}  # (which spot, vertex); (vertex, vertex) -> (share, which spots)
+    for at, (p, (a, b, t)) in enumerate(spots):
         long = float(np.linalg.norm(garment.local[a] - garment.local[b]))
         near = min(t, 1 - t)
         if live or near * long < fine or near < 0.05:
-            ready.append((p, int(garment.place_of[a if t < 0.5 else b])))
+            ready.append((at, int(garment.place_of[a if t < 0.5 else b])))
             continue
         u, v = int(garment.place_of[a]), int(garment.place_of[b])
         if (v, u) in splits:  # the other side of a joined seam
-            splits[(v, u)][1].append(p)
+            splits[(v, u)][1].append(at)
         else:
-            splits.setdefault((u, v), (t, []))[1].append(p)
+            splits.setdefault((u, v), (t, []))[1].append(at)
     if splits:
         identity.ensure_uids(scene, [obj])
         uids = identity.read_uids(obj)
-        known = {p: int(uids[v]) for p, v in ready}
+        known = {at: int(uids[v]) for at, v in ready}
         made = lines.split_edges(scene, obj, {
-            (int(uids[u]), int(uids[v])): [t] for (u, v), (t, _p) in splits.items()})
+            (int(uids[u]), int(uids[v])): [t] for (u, v), (t, _at) in splits.items()})
         index = identity.index_map(obj)
         fresh = [index[new] for run in made.values() for new in run]
-        ready = [(p, index[u]) for p, u in known.items()]
-        for (u, v), (_t, patterns) in splits.items():
-            ready += [(p, index[made[(int(uids[u]), int(uids[v]))][0]]) for p in patterns]
+        ready = [(at, index[u]) for at, u in known.items()]
+        for (u, v), (_t, which) in splits.items():
+            ready += [(at, index[made[(int(uids[u]), int(uids[v]))][0]]) for at in which]
         # Blender gave the new corners something in between their neighbours'
         stored = _stored_marks(obj)
         stored[np.isin(flat._get(obj.data.loops, "vertex_index", len(obj.data.loops)), fresh)] = 0
         _store_marks(obj, stored)
         garment = flat.sheet(scene)[obj.name]
     first = None
-    for p, vertex in ready:
-        places = np.nonzero((garment.place_of == vertex) & (garment.owner == p))[0]
+    for at, vertex in ready:
+        places = np.nonzero((garment.place_of == vertex) & (garment.owner == spots[at][0]))[0]
         _mark(obj, garment, places, 1)
-        if p == outline.pattern:
+        if at == 0:
             first = int(places[0])
-    _change_seam_points(scene, obj, [v for _p, v in ready], True)
+    _change_seam_points(scene, obj, [v for _at, v in ready], True)
     flat.stamp(obj, garment)
     flat.touch()
     return garment, first
@@ -594,13 +620,16 @@ def remove_point(scene, obj, garment, outline, i, k, match=True):
 
     # The same point on the pieces cut the same
     twins = []
-    for p, mirrored in matching(obj, garment, outline.pattern, outline) if match else ():
-        other, there = Outline(garment, p, scene.stitcher), c * ((-1, 1) if mirrored else (1, 1))
+    for p, turned, shift in twins_of(obj, garment, outline.pattern, outline, match):
+        other, there = Outline(garment, p, scene.stitcher), turned @ c + shift
         far = [(float(np.linalg.norm(garment.local[r[q]] - there, axis=1).min()), m,
                 int(np.linalg.norm(garment.local[r[q]] - there, axis=1).argmin()))
                for m, (r, q) in enumerate(zip(other.runs, other.points))]
         if far and min(far)[0] < 0.004:
-            twins.append((other, *min(far)[1:]))
+            m, q = min(far)[1:]
+            itself = other.runs[m][other.points[m][q]] == run[pts[k]]
+            if not itself:
+                twins.append((other, m, q))
 
     if corner and np.linalg.norm(goal - c) > 1e-5:
         place = int(run[pts[k]])

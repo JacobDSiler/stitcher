@@ -76,10 +76,22 @@ def build(columns=8, rows=12):
     return pac + _seam(right, left)
 
 
-def write(path, **size):
+def build_half(columns=6, rows=12):
+    """The right half of the same tube: half a front and half a back, sewn at the side
+    and open in the middle of the body."""
+    flat, tris, index = panel(columns, rows, 150.0)
+    edge = {side: [index[(side, r)] for r in range(rows + 1)] for side in (0, columns)}
+    return b"CLOHEADER" + b"".join((
+        _pattern("Front", flat, tris, drape(flat, 0.0)),
+        _pattern("Back", flat + np.array([400, 0], "<f4"), tris, drape(flat, 1.5 * math.pi)),
+        _seam(edge[0], edge[columns]),
+    ))
+
+
+def write(path, make=None, **size):
     inner = io.BytesIO()
     with zipfile.ZipFile(inner, "w") as z:
-        z.writestr("garment.pac", build(**size))
+        z.writestr("garment.pac", (make or build)(**size))
     with zipfile.ZipFile(path, "w") as z:
         # MD Personal puts its own header in front of the inner zip.
         z.writestr("garment.zpac", b"MDPERSONALHEADER" + inner.getvalue())

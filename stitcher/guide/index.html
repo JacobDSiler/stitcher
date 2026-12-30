@@ -153,6 +153,9 @@ kbd{font:700 15px/1 Outfit,sans-serif;border:1.5px solid var(--soft);border-radi
 <p>MD’s names and keys. Garments from MD arrive with their seams, so this is for changes and for patterns made in Blender.</p>
 <ul><li><b>Segment Sewing</b> <kbd>N</kbd>: click two edges, near the ends where the sewing should start.</li><li><b>Free Sewing</b> <kbd>M</kbd>: click, move along the outline, click; then the same on the other piece. Type a length in cm for an exact one.</li><li><b>Edit Sewing</b> <kbd>B</kbd>: click a sewing, drag its ends, reverse it with <kbd>Ctrl B</kbd>, or delete it.</li><li>Hold <kbd>Shift</kbd> on the second side to sew one piece to several.</li><li><b>Auto Sew</b> pairs edges that touch, without an MD file.</li></ul>
 <h3>2D Pattern Window</h3><p>The flat patterns beside the 3D view. Click one in either view to pick it in both. <b>Edit Pattern</b> <kbd>Z</kbd> moves points and edges, <b>Curve</b> <kbd>C</kbd> bends them, <kbd>X</kbd> adds a point. The garment re-drapes by itself, and mirrored pieces change along.</p>
+<h3>Half a pattern: Unfold</h3><p>Right-click a <b>straight edge</b> in the 2D window and choose <b>Unfold at This Edge</b>. The half becomes a whole, and its sewing is mirrored too. If a sewing has nothing to go to yet, unfold the piece it is sewn to as well.</p>
+<h3>Symmetrize</h3><p>Right-click a pattern and choose <b>Symmetrize</b>. A piece worn across the middle gets two equal halves, and <b>the half you clicked stays</b>. For a sleeve or a front, the one on the other side is made to match, or made anew if there is none.</p>
+<p>Both stay <b>linked</b>: a dashed blue line marks the mirror, and from then on a change on one side happens on the other. <b>Remove Mirror Link</b> ends that. If something can’t be mirrored, a message says why and nothing changes.</p>
 <p>Not possible yet: unfolding, mirroring, cutting a pattern in two, or drawing a new one.</p></div>
 <figure><img class="shot" src="img/sewing.png" alt="The Sewing panel"><figcaption>The Sewing panel shows while the original garment is selected.</figcaption></figure></div></section>
 
@@ -183,9 +186,9 @@ kbd{font:700 15px/1 Outfit,sans-serif;border:1.5px solid var(--soft);border-radi
 <tr><td>It takes long</td><td>Progress is at the top of the tab, with an X to stop. 1K textures and Even density are quickest. A GPU enabled in Preferences &gt; System speeds up the bake.</td></tr></tbody></table></div></section>
 
 <section id="keys" class="band tint"><div class="in"><h2>Keys in the 2D Pattern Window</h2>
-<table class="stack"><tbody><tr><td><kbd>Click</kbd></td><td>Pick a pattern; Shift adds more</td></tr><tr><td><kbd>Right-click</kbd></td><td>Flip, edit and reset</td></tr><tr><td><kbd>G</kbd> <kbd>R</kbd></td><td>Move, turn (Ctrl for 15 degree steps)</td></tr><tr><td><kbd>Z</kbd> <kbd>C</kbd> <kbd>X</kbd></td><td>Edit Pattern, Curve, Add Point</td></tr><tr><td><kbd>B</kbd> <kbd>N</kbd> <kbd>M</kbd></td><td>Edit, Segment and Free Sewing</td></tr><tr><td><kbd>Home</kbd></td><td>Show everything</td></tr></tbody></table></div></section>
+<table class="stack"><tbody><tr><td><kbd>Click</kbd></td><td>Pick a pattern; Shift adds more</td></tr><tr><td><kbd>Right-click</kbd></td><td>Unfold, symmetrize, flip, edit and reset</td></tr><tr><td><kbd>G</kbd> <kbd>R</kbd></td><td>Move, turn (Ctrl for 15 degree steps)</td></tr><tr><td><kbd>Z</kbd> <kbd>C</kbd> <kbd>X</kbd></td><td>Edit Pattern, Curve, Add Point</td></tr><tr><td><kbd>B</kbd> <kbd>N</kbd> <kbd>M</kbd></td><td>Edit, Segment and Free Sewing</td></tr><tr><td><kbd>Home</kbd></td><td>Show everything</td></tr></tbody></table></div></section>
 </main>
-<footer class="band" style="background:var(--denim);color:#dfe5fb"><div class="in"><p style="margin:0">Guide for Stitcher 2.22. Stitcher is not affiliated with or endorsed by CLO Virtual Fashion.</p></div></footer>
+<footer class="band" style="background:var(--denim);color:#dfe5fb"><div class="in"><p style="margin:0">Guide for Stitcher 2.23. Stitcher is not affiliated with or endorsed by CLO Virtual Fashion.</p></div></footer>
 <script>{
 const box=document.getElementById('find'),parts=[...document.querySelectorAll('main section')],none=document.getElementById('none');
 box.addEventListener('input',()=>{const words=box.value.toLowerCase().split(/\s+/).filter(Boolean);let seen=0;

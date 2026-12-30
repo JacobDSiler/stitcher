@@ -10,6 +10,7 @@ from .. import drape, drawing, flat, reshape
 from ..drawing import pattern_window as sheet
 from ..picking import view_under_mouse
 from ..reg import safe_register_classes, safe_unregister_classes
+from . import mirror_patterns
 from .modal_tool import NUMBER_KEYS, TOOL_KEYS
 from .pattern_window import _choose, _under
 
@@ -137,7 +138,7 @@ The garment follows. Shift picks several points, digits set an exact distance"""
         elif self.mode == "ADD":
             text = "Click an edge to add a point, drag to move it   |   Delete: Take the point away   |   Z: Points and Edges"
         else:
-            text = "Drag a point or an edge   |   Shift-click: Pick several   |   X or double-click: Add a point   |   Delete: Take away   |   C: Curve"
+            text = "Drag a point or an edge   |   Shift-click: Pick several   |   X or double-click: Add a point   |   Delete: Take away   |   C: Curve   |   Right-click: Unfold, Symmetrize"
         drawing.set_status(context, f"Edit Pattern:  {text}" + (
             "" if self.edit else "   |   Ctrl Z: Undo   |   Esc: Exit"))
 
@@ -197,8 +198,8 @@ The garment follows. Shift picks several points, digits set an exact distance"""
             if len(edges) <= 3:
                 parts = [f"{outline.length(i, k) * 100:.1f}" for k in sorted(edges)]
             text = ("  |  ".join(parts) + " cm   " if parts else "") + f"moved {np.linalg.norm(self.edit.good) * 100:.1f} cm"
-            if len(self.edit.parts) > 1:
-                text += f"   {len(self.edit.parts)} pieces"
+            if len(self.edit.patterns) > 1:
+                text += f"   {len(self.edit.patterns)} pieces"
             if not self.edit.fits:
                 text = "The pattern would fold over"
         elif self.hover and self.hover[3] == "edge" and self.mode == "ADD":
@@ -236,6 +237,8 @@ The garment follows. Shift picks several points, digits set an exact distance"""
         if event.type == "LEFTMOUSE" and event.value in {"PRESS", "DOUBLE_CLICK"}:
             self._press(context, view, event)
             return {"RUNNING_MODAL"}
+        if event.type == "RIGHTMOUSE" and event.value == "PRESS":
+            return self._menu(context, view)
         if event.value == "PRESS" and not (event.ctrl or event.alt or event.oskey):
             if event.type in {"ESC", "RET"}:
                 return self._stop(context)
@@ -258,6 +261,23 @@ The garment follows. Shift picks several points, digits set an exact distance"""
                 self._stop(context)
                 return {"FINISHED", "PASS_THROUGH"}
         return {"PASS_THROUGH"}
+
+    def _menu(self, context, view):
+        """The right mouse button: what can be done with this edge or pattern."""
+        self.hover = self._find(view)
+        mirror_patterns.pointed.clear()
+        self.chosen = None
+        point = view.region.view2d.region_to_view(*view.mouse)
+        if self.hover is not None:
+            g, outline, i, kind, k, _share = self.hover
+            mirror_patterns.point_at(g, outline.pattern, point, outline, i, k if kind == "edge" else None)
+            _choose(context, g.name, outline.pattern, False)
+        elif (under := _under(view)) is not None:
+            mirror_patterns.point_at(*under, point)
+            _choose(context, under[0].name, under[1], False)
+        self._show()
+        bpy.ops.wm.call_menu(name="STITCHER_MT_edge")
+        return {"RUNNING_MODAL"}
 
     @staticmethod
     def _simulating():
@@ -477,7 +497,18 @@ The garment follows. Shift picks several points, digits set an exact distance"""
         self._stop(context)
 
 
-classes = (STITCHER_OT_edit_pattern,)
+class STITCHER_MT_edge(bpy.types.Menu):
+    """The right mouse button in Edit Pattern"""
+
+    bl_idname = "STITCHER_MT_edge"
+    bl_label = "Edge and Pattern"
+
+    def draw(self, context):
+        self.layout.operator_context = "EXEC_DEFAULT"
+        mirror_patterns.draw_menu(self.layout, context)
+
+
+classes = (STITCHER_OT_edit_pattern, STITCHER_MT_edge)
 
 
 def register():
