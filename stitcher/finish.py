@@ -410,6 +410,85 @@ def _even(thin):
     return 1 / np.clip(total / np.maximum(count, 1), 0.5, 1)
 
 
+def _folds(thin):
+    """Where cloth is folded flat on itself, as along the front edge of a lapel. The
+    normals there are the little that is left of two opposite ones, and point anywhere.
+
+    Per vertex: how far the cloth is from folded flat, 0 to 1; whether the crook of the
+    fold is on the upper side; the way out over the fold, on the outer side of all its faces;
+    and three vertices with their shares, for a place on the way in."""
+    n = len(thin.co)
+    p = thin.co[thin.corner[thin.tris]]
+    normal = _unit(np.cross(p[:, 1] - p[:, 0], p[:, 2] - p[:, 0]))
+    lean, many, off = np.zeros(n), np.zeros(n), np.zeros(n)
+    for k in range(3):
+        v = thin.corner[thin.tris[:, k]]
+        np.add.at(lean, v, (thin.normal[v] * normal).sum(1))
+        np.add.at(off, v, ((thin.co[v] - p.mean(1)) * thin.normal[v]).sum(1))
+        np.add.at(many, v, 1)
+    room = np.clip((lean / np.maximum(many, 1) - 0.2) / 0.3, 0, 1)
+    room[many == 0] = 1
+    way, by, share = np.zeros((n, 3)), np.repeat(np.arange(n)[:, None], 3, 1), np.tile([1.0, 0, 0], (n, 1))
+    tight = np.nonzero(room < 1)[0]
+    corners = np.nonzero(np.isin(thin.corner, tight))[0]
+    here = thin.co[thin.corner]
+    face = _unit(np.cross(here[thin.next] - here, here[thin.prev] - here))[corners]
+    middle = np.stack([np.bincount(thin.face, here[:, k]) for k in range(3)], 1) / thin.total[:, None]
+    inward = _unit(middle[thin.face[corners]] - here[corners])
+    of = thin.corner[corners]
+    order = np.argsort(of, kind="stable")
+    ends = np.searchsorted(of[order], tight, side="right")
+    begins = np.searchsorted(of[order], tight)
+    for v, a, b in zip(tight.tolist(), begins.tolist(), ends.tolist()):
+        mine = order[a:b]
+        facing = face[mine]
+        # The two sides of the fold: faces that look one way, and those that look back
+        pair = np.unravel_index(np.argmin(facing @ facing.T), (len(mine), len(mine)))
+        one = facing @ facing[pair[0]] >= facing @ facing[pair[1]]
+        if one.all() or not one.any():
+            room[v] = 1
+            continue
+        into = sum(_unit(inward[mine[s]].mean(0)) for s in (one, ~one))
+        if np.linalg.norm(into) < 0.5:
+            room[v] = 1
+            continue
+        way[v] = _outside_all(-_unit(into), facing if off[v] >= 0 else -facing)
+        near = np.unique(np.concatenate([thin.corner[thin.start[f]:thin.start[f] + thin.total[f]]
+                                         for f in thin.face[corners[mine]]]))
+        by[v, 1:], x = _towards(thin.co[near[near != v]] - thin.co[v], -way[v], near[near != v])
+        share[v] = 1 - x.sum(), *x
+    return room, off < 0, way, by, share
+
+
+def _outside_all(way, normals):
+    """The direction near ``way`` that is as far as can be on the outer side of every
+    face around a point. Not even 0 is possible where they look opposite ways, but some
+    directions are much worse than others."""
+    best, found = float((normals @ way).min()), way
+    for step in 0.5 / np.arange(1, 41):
+        way = _unit(way + step * normals[np.argmin(normals @ way)])
+        now = float((normals @ way).min())
+        if now > best + 1e-3:
+            best, found = now, way
+    return found
+
+
+def _towards(offsets, way, ids):
+    """Two neighbours, and how much of each, that together lead in a direction."""
+    i, j = np.triu_indices(len(offsets), 1)
+    a, b = offsets[i], offsets[j]
+    long = float(np.linalg.norm(offsets, axis=1).mean())
+    aa, bb, ab = (a * a).sum(1), (b * b).sum(1), (a * b).sum(1)
+    wa, wb = a @ way * long, b @ way * long
+    det = aa * bb - ab * ab
+    good = det > 1e-3 * aa * bb
+    det = np.where(good, det, 1)
+    x = np.stack([(wa * bb - wb * ab) / det, (wb * aa - wa * ab) / det], 1)
+    miss = np.linalg.norm(a * x[:, :1] + b * x[:, 1:] - way * long, axis=1) / long + 0.02 * np.abs(x).sum(1)
+    k = int(np.argmin(np.where(good, miss, np.inf)))
+    return (ids[i[k]], ids[j[k]]), x[k]
+
+
 def _onto(detail, centre, normal, pattern):
     """The places of faces on the detailed garment: (places, normals, and that garment's own
     normals), with the right side where these faces have it. None if it is somewhere else now."""
@@ -549,6 +628,17 @@ def build(thin, look, kind, width, inner_uv=None, shown=None):
     outside, inside = _room(thin) if look.limit else (np.inf, np.inf)
     high = np.minimum(t / 2 * even, outside)
     low = np.minimum(t / 2 * even, inside)
+    room, crook_up, way, fold_by, fold_share = _folds(thin)
+    tight = room < 1
+    # In the crook of a flat fold there is no room for thickness. On the other side the
+    # cloth goes round it: straight out, wherever the normal points
+    round_ = np.where(crook_up, low, high)
+    straight = np.minimum(round_, t / 2 * 1.2) * (1 - room)
+    along = np.where(crook_up, -1, 1) * round_ * room  # what is left along the normal
+    turned_up = along + straight * (way * thin.normal).sum(1)
+    over = straight * np.sqrt(np.maximum(1 - (way * thin.normal).sum(1) ** 2, 0))
+    high = np.where(tight, np.where(crook_up, high * room, turned_up), high)
+    low = np.where(tight, np.where(crook_up, -turned_up, low * room), low)
 
     whole = inside_faces(thin, look)
     if shown is not None:
@@ -567,7 +657,8 @@ def build(thin, look, kind, width, inner_uv=None, shown=None):
     own = np.concatenate([np.arange(count), used])
     on = [np.repeat(own[:, None], 3, 1)]
     share = [np.tile([1.0, 0, 0], (len(own), 1))]
-    up, out = [*high.tolist(), *(-low[used]).tolist()], [0.0] * len(own)
+    up = [*high.tolist(), *(-low[used]).tolist()]
+    out = [*np.where(tight & ~crook_up, over, 0.0).tolist(), *np.where(tight & crook_up, over, 0.0)[used].tolist()]
     by_need = [-1] * len(own)  # which wanted place tells the way out
 
     faces, uvs, part, source = [], [], [], []
@@ -607,6 +698,8 @@ def build(thin, look, kind, width, inner_uv=None, shown=None):
     def add(vertex, pattern, flat, into, outward, ring):
         u, o, depth = ring
         extra_on.append(ask(pattern, flat + into * depth) if depth else -1 - vertex)
+        if tight[vertex] and (u > 0) == bool(crook_up[vertex]):
+            u *= float(room[vertex])  # an edge that ends in a flat fold: nothing goes into its crook
         up.append(u)
         out.append(o * min(float(np.linalg.norm(into)), 2.0))
         by_need.append(outward)
@@ -698,8 +791,27 @@ def build(thin, look, kind, width, inner_uv=None, shown=None):
     by, by_share = on.copy(), share.copy()
     need = np.array(by_need)
     by[need >= 0], by_share[need >= 0] = found[need[need >= 0]], found_share[need[need >= 0]]
-    return Finished(len(up), on, share, by, by_share, np.array(up), np.array(out), faces,
-                    np.concatenate(uvs) if uvs else np.zeros((0, 2)), np.array(part), np.array(source), sharp)
+    bent = np.nonzero(tight[own])[0]
+    by[bent], by_share[bent] = fold_by[own[bent]], fold_share[own[bent]]
+    done = Finished(len(up), on, share, by, by_share, np.array(up), np.array(out), faces,
+                    np.zeros((0, 2)), np.array(part), np.array(source), sharp)
+    turned = _split(done, tight, count + len(used))
+    for f in np.nonzero(turned)[0].tolist():
+        faces[f] = [*faces[f][1:], faces[f][0]]
+        uvs[f] = np.roll(uvs[f], -1, axis=0)
+    done.uv = np.concatenate(uvs) if uvs else done.uv
+    return done
+
+
+def _split(done, tight, shell):
+    """Quads to split along their other diagonal: next to a flat fold, those of which a
+    triangle would lie along the fold alone, and so have no thickness."""
+    if not done.faces:
+        return np.zeros(0, bool)
+    quad = np.array([len(f) == 4 for f in done.faces])
+    corner = np.array([f if len(f) == 4 else [0] * 4 for f in done.faces], np.int64)
+    flat = np.concatenate([tight[done.on[:shell, 0]], np.zeros(done.points - shell, bool)])[corner]
+    return quad & flat[:, 0] & flat[:, 2] & ~(flat[:, 1] & flat[:, 3])
 
 
 def place(done, co, normal, offset=0.0, thickness=0.0, grow=1.0):

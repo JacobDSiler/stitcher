@@ -652,7 +652,7 @@ class STITCHER_Simulation(bpy.types.PropertyGroup):
         name="Motion", default="AUTO", description="What Simulate Poses has the avatar do",
         items=(("AUTO", "Automatic", "Its own animation if it has one, otherwise everyday poses"),
                ("ANIMATION", "Its Animation", "Play the avatar's animation over the scene's frame range"),
-               ("POSES", "Everyday Poses", "Twelve poses: arms up, sitting, a step and so on"),
+               ("POSES", "Everyday Poses", "Fourteen poses: arms up, sitting, a step and so on"),
                ("BOTH", "Both", "Its animation, then the everyday poses")))
     fall: bpy.props.BoolProperty(
         name="Allow Falling", default=False, description="Simulate even with no avatar or pins to hold the garment")

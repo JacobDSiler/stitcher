@@ -29,7 +29,7 @@ import math
 import bpy
 from bpy.props import BoolProperty, FloatProperty, IntProperty
 
-from .. import jobs, linalg, sides
+from .. import facets, jobs, linalg, sides
 from ..reg import safe_register_classes, safe_unregister_classes
 from . import retopo_prep
 
@@ -1314,9 +1314,11 @@ def read_surface(source):
 
 def relax_snap(retopo, source, iterations=8, strength=0.6, keep_seams=False, **options):
     """Smooth a retopo mesh and snap it back onto the source garment."""
-    P, moved = relax_arrays(read_quads(retopo), read_surface(source), iterations, strength,
-                            keep_seams, **options)
+    quads = read_quads(retopo)
+    P, moved = relax_arrays(quads, read_surface(source), iterations, strength, keep_seams, **options)
     retopo.data.vertices.foreach_set("co", P.reshape(-1))
+    if "turned" in quads:
+        _start_later(retopo.data, quads["turned"])
     retopo.data.update()
     return moved
 
@@ -1478,6 +1480,7 @@ def relax_arrays(quad_mesh, surface, iterations=8, strength=0.6, keep_seams=Fals
         if slide:
             way = {v: (lambda pos, v=v: project_to_border(v, pos)) for v in slide}
         _unpinch(P, P0, quad_mesh["faces"], quad_mesh["uv"], bvhs, quad_mesh["pat"], pat_of_v, fixed, way)
+        quad_mesh["turned"] = _uncut(P, quad_mesh["faces"], bvhs, pat_of_v, fixed, way, mel)
     return P, int(len(free))
 
 
@@ -1576,6 +1579,69 @@ def _unpinch(P, P0, faces, uv, bvhs, pat_of_face, pat_of_v, fixed, way, rounds=1
             break
     return len(bad)
 
+
+
+def _uncut(P, faces, bvhs, pat_of_v, fixed, way, size):
+    """Quads of cloth folded flat on itself may cut through each other: split them along
+    their other diagonal, or move their points a little, along the cloth or off it.
+    Changes P; returns the faces to split the other way."""
+    import numpy as np
+
+    mesh = facets.Facets(faces)
+    if not len(mesh.uncross(P)):
+        return mesh.turned
+    first, spots = P.copy(), {}
+
+    def ids_of(ids):
+        return [v for v in ids.tolist() if v in way or not fixed[v]]
+
+    def tries(v):
+        if v not in spots:
+            here, reach, found = first[v], float(size[v]), []
+            surface = bvhs.get(int(pat_of_v[v]))
+            normal = surface.find_nearest(here.tolist())[1] if surface is not None else None
+            if normal is not None:
+                normal = np.array(normal)
+                x = np.cross(normal, (0, 0, 1) if abs(normal[2]) < 0.9 else (1, 0, 0))
+                x /= max(np.linalg.norm(x), 1e-20)
+                y = np.cross(normal, x)
+                for far in (0.12, 0.25):
+                    if v not in way:
+                        found += [here + normal * far * reach * k for k in (0.4, -0.4, 0.8, -0.8)]
+                    for a in np.arange(8) * np.pi / 4:
+                        spot = here + (x * np.cos(a) + y * np.sin(a)) * far * reach
+                        spot = way[v](spot) if v in way else surface.find_nearest(spot.tolist())[0]
+                        if spot is not None:
+                            found.append(np.array(spot))
+            spots[v] = [s[None] for s in found]
+        return [v], spots[v], lambda _k: None
+
+    if len(mesh.loosen(P, ids_of, tries)):
+        mesh.uncross(P)
+    return mesh.turned
+
+
+def _start_later(mesh, turned):
+    """Quads start one corner further on, which splits them along the other diagonal."""
+    import numpy as np
+
+    faces = np.nonzero(turned)[0]
+    if not len(faces):
+        return
+    start = _ints(mesh.polygons, "loop_start", len(mesh.polygons))[faces]
+    old = start[:, None] + np.array([1, 2, 3, 0])
+    new = start[:, None] + np.arange(4)
+    for name in ("vertex_index", "edge_index"):
+        values = _ints(mesh.loops, name, len(mesh.loops))
+        values[new] = values[old]
+        mesh.loops.foreach_set(name, values)
+    for layer in mesh.uv_layers:
+        uv = np.empty(len(mesh.loops) * 2, np.float32)
+        layer.data.foreach_get("uv", uv)
+        uv = uv.reshape(-1, 2)
+        uv[new] = uv[old]
+        layer.data.foreach_set("uv", uv.reshape(-1))
+    mesh.update()
 
 
 def garment_report(obj):
@@ -1792,13 +1858,15 @@ def retopo_steps(obj, edge_length=0.025, corner_angle=40.0, relax=12, snap_itera
         meshes, surface = [read_quads(o) for o in made], read_surface(obj)
 
         def smooth(progress):
-            return [relax_arrays(m, surface, snap_iterations,
-                                 progress=lambda share, i=i: progress((i + share) / len(meshes)))[0]
+            return [(relax_arrays(m, surface, snap_iterations,
+                                  progress=lambda share, i=i: progress((i + share) / len(meshes)))[0], m.get("turned"))
                     for i, m in enumerate(meshes)]
 
         placed = yield jobs.Work("Smoothing onto the cloth", middle, high, smooth)
-        for o, P in zip(made, placed):
+        for o, (P, turned) in zip(made, placed):
             o.data.vertices.foreach_set("co", P.reshape(-1))
+            if turned is not None:
+                _start_later(o.data, turned)
             o.data.update()
     return made
 

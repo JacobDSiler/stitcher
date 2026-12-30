@@ -39,7 +39,9 @@ POSES = (
     _pose("Legs apart", (0.5, 0.1, -1), spread=28),
     _pose("Bend forward", (0.2, 0.7, -1), bend=55),
     _pose("Lean", lean=30),
+    _pose("Lean, other way", lean=-30),
     _pose("Twist", (0.4, 0.4, -1), elbow=40, twist=50),
+    _pose("Twist, other way", (0.4, 0.4, -1), elbow=40, twist=-50),
 )
 
 

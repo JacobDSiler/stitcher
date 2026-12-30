@@ -31,7 +31,7 @@ DENSITY = [
     ("NONE", "Even", "Quads of one size everywhere"),
     ("AUTO", "Auto Density", "More quads at collars, folds and gathers"),
     ("QUICK", "Quick Estimate", "More quads where a moving body would bend the cloth. A guess, without simulating"),
-    ("POSES", "Simulate Poses", "More quads where the cloth really bends and bunches, found by simulating twelve "
+    ("POSES", "Simulate Poses", "More quads where the cloth really bends and bunches, found by simulating fourteen "
                                 "poses. Takes minutes")]
 
 

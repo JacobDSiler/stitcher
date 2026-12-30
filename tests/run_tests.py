@@ -2308,6 +2308,75 @@ class GameReady(Case):
                            for f in made["face_uv"])
                 self.assertAlmostEqual(area, 0.0072, 4)
 
+    def folded_flat(self, bend, gap, inside_out):
+        """Two curved pieces sewn along two edges, like the tip of a collar: at the tip
+        two quads lie back to back."""
+        from stitcher import finish
+
+        n, step = 5, 0.025
+        at = np.array([(x, y) for y in range(n + 1) for x in range(n + 1)], float)
+        sewn, off = (at == n).any(1), at - n
+        height = step * bend * (off[:, 0] ** 2 + off[:, 0] * off[:, 1]) / n
+        apart = np.where(sewn, 0, gap)
+        top = np.column_stack([at * step, height + apart])
+        low = np.column_stack([at * step, height - apart])
+        under = np.where(sewn, np.arange(len(at)), len(at) + np.cumsum(~sewn) - 1)
+        quads = np.array([(y * (n + 1) + x, y * (n + 1) + x + 1, (y + 1) * (n + 1) + x + 1, (y + 1) * (n + 1) + x)
+                          for y in range(n) for x in range(n)])
+        faces = np.concatenate([quads, under[quads][:, ::-1]])
+        uv = np.concatenate([at[q] * step for q in (quads, quads[:, ::-1])])
+        if inside_out:
+            faces, uv = faces[:, ::-1], uv[:, ::-1]
+        thin = finish.one_way(np.concatenate([top, low[~sewn]]), faces.reshape(-1), np.arange(len(faces)) * 4,
+                              np.full(len(faces), 4), uv.reshape(-1, 2), np.repeat([0, 1], len(quads)))
+        count = len(thin.corner)
+        done = finish.build(thin, finish.Look(thickness=0.003), np.full(count, finish.SOFT), np.zeros(count))
+        return thin, done, finish.place(done, thin.co, thin.normal)
+
+    def test_finish_of_a_collar_tip(self):
+        """No inner layer may show through where cloth is folded flat on itself."""
+        import itertools
+
+        from mathutils.bvhtree import BVHTree
+        from stitcher import facets
+
+        ways = np.array([w for w in itertools.product((-1, 0, 1), repeat=3) if any(w)], float)
+        ways /= np.linalg.norm(ways, axis=1)[:, None]
+        for bend, gap, inside_out in itertools.product((0, 0.3), (0.0005, 0.002), (False, True)):
+            thin, done, points = self.folded_flat(bend, gap, inside_out)
+            tris, _of = facets.Facets(done.faces).triangles(points)
+            tree = BVHTree.FromPolygons(points.tolist(), tris.tolist())
+            q = points[tris]
+            cross = np.cross(q[:, 1] - q[:, 0], q[:, 2] - q[:, 0])
+            area = np.linalg.norm(cross, axis=1) / 2
+            shows = 0
+            for t in np.nonzero(area > 1e-9)[0].tolist():
+                for w in ways[(ways @ cross[t]) < -0.3 * area[t]]:  # from its wrong side
+                    start = q[t].mean(0) + w * 2e-5
+                    if tree.ray_cast(start.tolist(), w.tolist())[0] is None:
+                        shows += area[t] * 1e6
+                        break
+            self.assertLess(shows, 15, (bend, gap, inside_out))  # mm2
+            far = np.linalg.norm(points - (thin.co[done.on] * done.share[:, :, None]).sum(1), axis=1)
+            self.assertLess(far.max(), 0.0035)
+
+    def test_quads_cutting_through_each_other(self):
+        from stitcher import facets
+
+        # Back to back on three points; the fourth ones are clear of each other
+        points = np.array([(0, 0, 0), (1, 0, 0), (0, 1, 0), (1, 1, 0.3), (1, 1, 0.5)], float)
+        mesh = facets.Facets([(0, 1, 3, 2), (1, 0, 2, 4)])
+        self.assertEqual(len(np.unique(np.sort(mesh.cuts(points)[0], axis=1), axis=0)), 1)
+        self.assertEqual(len(mesh.uncross(points)), 0)
+        self.assertEqual(mesh.turned.sum(), 1)
+
+    def test_poses_go_both_ways(self):
+        from stitcher.cloth import poses
+
+        for what in ("lean", "twist"):
+            self.assertEqual(sum(p[what] for p in poses.POSES), 0)
+            self.assertEqual(sum(p[what] != 0 for p in poses.POSES), 2)
+
     def test_collapsed_quads_open_again(self):
         """Smoothing may not leave a face crushed to a point or folded over."""
         from mathutils.bvhtree import BVHTree
