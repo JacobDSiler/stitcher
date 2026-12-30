@@ -22,6 +22,7 @@ NEAR = 0.004  # how far from the edge the way outwards is measured, metres
 CORNER = math.radians(50)  # an opening ends where its edge turns more than this
 FOLDED = 0.06  # cloth folded back lies nearer than this to what it covers, metres
 OPEN = 0.6  # nothing within this distance: one can see it
+STRIP = 0.25  # how much such a strip counts for the way out over its folds
 SETTLE = 0.08  # a hem changes sides only if that is right for more than this length
 
 
@@ -428,6 +429,7 @@ def _folds(thin):
         np.add.at(many, v, 1)
     room = np.clip((lean / np.maximum(many, 1) - 0.2) / 0.3, 0, 1)
     room[many == 0] = 1
+    strip = np.logical_and.reduceat((room < 1)[thin.corner], thin.start)  # one quad wide, between two folds
     way, by, share = np.zeros((n, 3)), np.repeat(np.arange(n)[:, None], 3, 1), np.tile([1.0, 0, 0], (n, 1))
     tight = np.nonzero(room < 1)[0]
     corners = np.nonzero(np.isin(thin.corner, tight))[0]
@@ -452,7 +454,13 @@ def _folds(thin):
         if np.linalg.norm(into) < 0.5:
             room[v] = 1
             continue
-        way[v] = _outside_all(-_unit(into), facing if off[v] >= 0 else -facing)
+        out = facing if off[v] >= 0 else -facing
+        way[v] = _outside_all(-_unit(into), out)
+        narrow = strip[thin.face[corners[mine]]]
+        if narrow.any():
+            # Such a strip has no other points to give it a thickness. With one on either
+            # side, as on a strap, these cancel out
+            way[v] = _unit(way[v] + STRIP * out[narrow].sum(0) / 2)
         near = np.unique(np.concatenate([thin.corner[thin.start[f]:thin.start[f] + thin.total[f]]
                                          for f in thin.face[corners[mine]]]))
         by[v, 1:], x = _towards(thin.co[near[near != v]] - thin.co[v], -way[v], near[near != v])

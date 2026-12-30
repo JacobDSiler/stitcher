@@ -1591,6 +1591,11 @@ def _uncut(P, faces, bvhs, pat_of_v, fixed, way, size):
     if not len(mesh.uncross(P)):
         return mesh.turned
     first, spots = P.copy(), {}
+    beside = {}
+    for face in faces:
+        for k, v in enumerate(face):
+            beside.setdefault(v, set()).update((face[k - 1], face[(k + 1) % len(face)]))
+    beside = {v: sorted(others) for v, others in beside.items()}
 
     def ids_of(ids):
         return [v for v in ids.tolist() if v in way or not fixed[v]]
@@ -1613,6 +1618,9 @@ def _uncut(P, faces, bvhs, pat_of_v, fixed, way, size):
                         spot = way[v](spot) if v in way else surface.find_nearest(spot.tolist())[0]
                         if spot is not None:
                             found.append(np.array(spot))
+            if v not in way and len(beside.get(v, ())):  # out of line: back between its neighbours
+                middle = first[beside[v]].mean(0)
+                found += [middle, (middle + here) / 2]
             spots[v] = [s[None] for s in found]
         return [v], spots[v], lambda _k: None
 
