@@ -38,6 +38,13 @@ def next_step(context):
         if has_look(obj):
             return ["Next: Make Game-Ready", "for the final mesh"], "FORWARD"
         return ["Next: Make Game-Ready", "(white until baked)"], "FORWARD"
+    if "stitcher_drawn" in obj and "stitcher_settled" not in obj:
+        if not obj.get("stitcher_placed"):
+            return ["Next: point at the body to", "place each piece (A)"], "FORWARD"
+        if not len(context.scene.sew_pairs):
+            return ["Next: Auto Sew, or sew", "the edges yourself (N)"], "FORWARD"
+        if any(not p.is_sewn for p in context.scene.sew_pairs):
+            return ["Next: Simulate, then", "Sew Garment"], "FORWARD"
     if any(not p.is_sewn for p in context.scene.sew_pairs):
         return ["Next: Sew Garment"], "FORWARD"
     return ["Next: Retopo"], "FORWARD"

@@ -57,6 +57,24 @@ one that is not, the Finish keeps its thickness, and hems go to the wrong side o
 
 A lapel or collar facing is *meant* to be sewn on turned over. That is why its right side shows when it folds back.
 
+## Drawing your own patterns
+
+**Draw Patterns** in the Stitcher tab opens the 2D window with the pen in hand. No MD file is needed.
+
+- **Pen (H)**: click for a corner, drag for a curve, click the first point (or Enter) to close. Digits set the length
+  and Tab the angle; Shift keeps to 15 degree steps, Ctrl to whole centimetres, Backspace takes the last point back.
+- **F** before the first click: draw half a piece against a fold line. The other half mirrors as you draw, and stays linked.
+- **Rectangle (S)** and **Ellipse (E)**: drag, or click and type the width, Tab, and the height.
+- Started inside a pattern, any of them cuts a hole. **Dart (D)**: click an edge, then where the dart ends. It is sewn too.
+- Move the mouse onto the body: the piece wraps around it, and a click puts it there. **Place on Body (A)** does the same
+  for any piece. It centres itself, lines up with the piece on the other side and rises over the shoulders. R turns it,
+  Tab changes between the body and one arm or leg, + and - move it off, Alt lets it go anywhere.
+- **Ctrl D** duplicates a piece (a back from a front), **F2** sets its name and mesh size, **Delete** removes it.
+- **Auto Sew** then joins the side seams, shoulders and sleeve seams that face each other. Curves such as armholes, and
+  anything it leaves out, are sewn by hand with Segment Sewing.
+
+Not there yet: inner lines for pockets and pleats, cutting a pattern in two, and drawing on the body itself.
+
 ## Changing the shape of a pattern
 
 Press Z over the 2D window (Edit Pattern) or C (Curve).

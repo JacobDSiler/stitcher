@@ -21,7 +21,7 @@ import stitcher  # noqa: E402
 
 stitcher.register()
 
-from stitcher import avatar, detection, drape, drawing, flat, identity, outline, picking, properties, reshape, stitching, mirror  # noqa: E402
+from stitcher import arrange, avatar, draft, detection, drape, drawing, flat, identity, outline, picking, properties, reshape, stitching, mirror  # noqa: E402
 from stitcher.operators import edit_sewing, magic_run, toggle_point  # noqa: E402
 
 
@@ -1967,6 +1967,139 @@ class Reshaping(SimulationCase):
         self.assertEqual(reshape.take_back(self.scene), obj.name)
         np.testing.assert_allclose(reshape.layout(flat.FlatGarment(obj)), before, atol=1e-4)
         self.assertIsNone(reshape.take_back(self.scene))
+
+
+class Drawing(Case):
+    """Patterns drawn from nothing, put on the body and sewn."""
+
+    def setUp(self):
+        super().setUp()
+        self.scene.stitcher_body = None
+
+    def half(self, x=0.0):
+        n, at = draft.Node, lambda *p: np.array(p, float)
+        return [n(at(x, 0)), n(at(x + 0.26, 0)), n(at(x + 0.24, 0.36)), n(at(x + 0.19, 0.42), at(0, -0.03), at(0, 0.05)),
+                n(at(x + 0.18, 0.56)), n(at(x + 0.09, 0.60)), n(at(x, 0.50), at(0.06, 0), at(-0.06, 0))]
+
+    def top(self):
+        obj = draft.new_garment(bpy.context)
+        draft.add_pattern(bpy.context, obj, draft.whole(self.half(), 0.0), 0.012, "Front", 0.0)
+        return obj
+
+    def sheet(self, obj):
+        self.assertFalse(obj.data.validate())
+        return flat.sheet(self.scene)[obj.name]
+
+    def place(self, obj, pattern, start, way):
+        placing = arrange.Placing(self.scene, obj, self.sheet(obj), pattern)
+        hit, normal, _face, _far = placing.body.tree.ray_cast(start, way)
+        placing.at(hit, normal)
+        placing.keep(bpy.context)
+        return placing
+
+    def test_half_becomes_a_linked_whole(self):
+        obj = self.top()
+        g = self.sheet(obj)
+        np.testing.assert_allclose(g.high[0] - g.low[0], (0.52, 0.60), atol=1e-6)
+        link, = mirror.links_of(obj)
+        places = mirror.layout(g)
+        np.testing.assert_allclose(link(places)[:, 0], -places[:, 0], atol=1e-9)
+        line = reshape.Outline(g, 0, self.scene.stitcher)
+        self.assertEqual(len(line.points[0]), 11)
+        # A sewing goes on round a curve: eight edges, not one for every point
+        self.assertEqual(len(self.scene.stitcher.seam_segments), 8)
+        self.assertGreater(min(p.normal.y * -1 for p in obj.data.polygons), 0.99)  # the right side out
+
+    def test_what_cannot_be_drawn_says_why(self):
+        obj = self.top()
+        n = [draft.Node(np.array(p, float)) for p in ((1, 0), (2, 1), (2, 0), (1, 1))]
+        with self.assertRaisesRegex(mirror.Refused, "crosses itself"):
+            draft.add_pattern(bpy.context, obj, n, 0.02)
+        g = self.sheet(obj)
+        spot, _far = reshape.Outline(g, 0).nearest(np.array([0.1, -0.3]))
+        with self.assertRaises(mirror.Refused):
+            draft.cut_dart(bpy.context, obj, g, 0, spot, 0.9, g.centre[0])
+        self.assertEqual(self.sheet(obj).used.sum(), 1)
+
+    def test_hole_dart_and_fineness(self):
+        obj = self.top()
+        g = self.sheet(obj)
+        area = flat_area(g, 0)
+        c = g.centre[0]
+        draft.cut_hole(bpy.context, obj, g, 0, draft.rectangle(c + (-0.05, 0), c + (0.05, 0.04)))
+        g = self.sheet(obj)
+        self.assertAlmostEqual(flat_area(g, 0), area - 0.004, 5)
+        self.assertEqual(len(reshape.Outline(g, 0).runs), 2)
+        spot, _far = reshape.Outline(g, 0).nearest(np.array([0.1, -0.3]))
+        draft.cut_dart(bpy.context, obj, g, 0, spot, 0.03, c + (0.1, -0.2))
+        g = self.sheet(obj)
+        self.assertAlmostEqual(flat_area(g, 0), area - 0.004 - 0.03 * 0.1 / 2, 4)
+        self.assertEqual(len(self.scene.sew_pairs), 1)
+        low, high, many = g.low[0].copy(), g.high[0].copy(), len(obj.data.vertices)
+        draft.set_fineness(bpy.context, obj, g, 0, 0.02)
+        g = self.sheet(obj)
+        self.assertLess(len(obj.data.vertices), 0.7 * many)
+        np.testing.assert_allclose((g.low[0], g.high[0]), (low, high), atol=1e-6)
+        self.assertEqual(len(self.scene.sew_pairs), 1)
+
+    def test_duplicate_and_delete(self):
+        obj = self.top()
+        flat.selected.clear()
+        flat.selected.add((obj.name, 0))
+        self.assertEqual(bpy.ops.stitcher.duplicate_pattern(linked=True), {"FINISHED"})
+        self.assertEqual(flat.selected, {(obj.name, 1)})
+        g = self.sheet(obj)
+        self.assertEqual(g.names, ["Front", "Front Copy"])
+        self.assertEqual({(k.a, k.b) for k in mirror.links_of(obj)}, {(0, 0), (1, 1), (0, 1)})
+        self.assertGreater(g.on_sheet(np.nonzero(g.owner == 1)[0])[:, 0].min(),
+                           g.on_sheet(np.nonzero(g.owner == 0)[0])[:, 0].max())
+        self.assertEqual(bpy.ops.stitcher.delete_pattern(), {"FINISHED"})
+        self.assertEqual(self.sheet(obj).used.sum(), 1)
+        self.assertFalse(flat.selected)
+        self.assertEqual({(k.a, k.b) for k in mirror.links_of(obj)}, {(0, 0)})
+        name = obj.name
+        flat.selected.add((name, 0))
+        bpy.ops.stitcher.delete_pattern()
+        self.assertNotIn(name, bpy.data.objects)
+
+    def test_from_nothing_to_a_worn_top(self):
+        bpy.ops.stitcher.add_mannequin(figure="WOMAN")
+        obj = self.top()
+        back = [draft.Node(n.at + (0.6, 0), n.before, n.after) for n in self.half()]
+        draft.add_pattern(bpy.context, obj, draft.whole(back, 0.6), 0.012, "Back", 0.6)
+        front = self.place(obj, 0, (0.01, -2, 1.12), (0, 1, 0))
+        behind = self.place(obj, 1, (-0.02, 2, 1.16), (0, -1, 0))
+        self.assertEqual(front.wrap.place, "Body, front, over the shoulders")
+        self.assertEqual(behind.wrap.place, "Body, back, level with Front")
+        points, g = mirror.world(obj, self.sheet(obj)), self.sheet(obj)
+        edges = g.tris[:, :2]
+        worn = np.linalg.norm(points[edges[:, 0]] - points[edges[:, 1]], axis=1)
+        flats = np.linalg.norm(g.local[edges[:, 0]] - g.local[edges[:, 1]], axis=1)
+        self.assertLess(np.abs(worn / flats - 1).max(), 0.02)  # wrapped, not stretched
+        select(obj)
+        self.assertEqual(bpy.ops.stitcher.auto_sew(), {"FINISHED"})
+        self.assertEqual(len(self.scene.sew_pairs), 4)  # two sides, two shoulders; no hem
+        self.assertEqual(bpy.ops.stitcher.simulate("EXEC_DEFAULT", frames=40), {"FINISHED"})
+        self.assertGreater(co(obj)[:, 2].max(), 1.40)  # it hangs from the shoulders
+        self.assertGreater(co(obj)[:, 2].min(), 0.75)
+        self.assertEqual(bpy.ops.stitcher.one_click_sew(), {"FINISHED"})
+
+    def test_parts_of_the_body(self):
+        bpy.ops.stitcher.add_mannequin(figure="WOMAN")
+        body = arrange.body_of(self.scene)
+        for x, z, name in ((0, 1.6, "Head"), (0, 1.3, "Body"), (0.1, 1.38, "Body"), (0.35, 1.18, "Left Arm"),
+                           (-0.45, 1.05, "Right Arm"), (0.1, 0.45, "Left Leg"), (-0.1, 0.75, "Right Leg")):
+            for way in (1, -1):
+                hit, normal, _face, _far = body.tree.ray_cast((x, -2 * way, z), (0, way, 0))
+                tube = body.tube(np.array(hit), np.array(normal), 0.2)
+                self.assertEqual(tube.name, name, (x, z, way))
+        hit, normal, _face, _far = body.tree.ray_cast((0.1, -2, 0.75), (0, 1, 0))
+        self.assertEqual(body.tube(np.array(hit), np.array(normal), 0.2, True).name, "Body")
+
+
+def flat_area(g, pattern):
+    a, b, c = (g.local[g.tris[g.tri_owner == pattern][:, k]] for k in range(3))
+    return float(np.abs((b - a)[:, 0] * (c - a)[:, 1] - (b - a)[:, 1] * (c - a)[:, 0]).sum() / 2)
 
 
 class PatternSheet(Case):

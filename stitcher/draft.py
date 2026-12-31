@@ -276,10 +276,13 @@ def _weave(obj, garment, number, points, world, tris, reuse=None, faces=None, li
         old = [bm.faces[int(f)] for f in faces]
         before = {v for f in old for v in f.verts}
         bmesh.ops.delete(bm, geom=old, context="FACES_ONLY")
-    verts = []
+    verts, known = [], {}
+    if reuse:
+        bm.verts.ensure_lookup_table()
+        known = {k: bm.verts[v] for k, v in reuse.items()}  # before new ones are made
     for k, (p, w) in enumerate(zip(points, world)):
-        if k in reuse:
-            verts.append(bm.verts[reuse[k]])
+        if k in known:
+            verts.append(known[k])
             continue
         v = bm.verts.new(w)
         if weld is not None:
@@ -312,7 +315,7 @@ def _weave(obj, garment, number, points, world, tris, reuse=None, faces=None, li
                 v[uid] = 0
     bm.verts.index_update()
     index = np.array([v.index for v in verts])
-    del verts, before, gone, loose
+    del verts, known, before, gone, loose
     bm.normal_update()
     bm.to_mesh(me)
     bm.free()
@@ -383,10 +386,10 @@ def add_pattern(context, obj, nodes, spacing, name="", fold=None):
     if turned:  # against the clock: the right side towards you
         points = points[::-1]
         ends = len(points) - 1 - ends
-    if abs(area(points)) < 1e-4:
-        raise Refused("That is too small for a pattern")
     if crosses(points):
         raise Refused("The outline crosses itself")
+    if abs(area(points)) < 1e-4:
+        raise Refused("That is too small for a pattern")
     smooth = [int(e) for e, n in zip(ends, nodes) if n.round]
     ends = [int(e) for e, n in zip(ends, nodes) if not n.round]  # a sewing goes on round a curve
     points, tris = fill([points], spacing)
@@ -421,7 +424,8 @@ def spacing_of(garment, pattern):
     """How fine the cloth of a pattern is: the usual length of its edges."""
     t = garment.tris[garment.tri_owner == pattern]
     p = garment.local[t]
-    size = np.abs(np.cross(p[:, 1] - p[:, 0], p[:, 2] - p[:, 0]))
+    a, b = p[:, 1] - p[:, 0], p[:, 2] - p[:, 0]
+    size = np.abs(a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0])
     return math.sqrt(max(float(np.median(size)), 1e-10) / 0.866)
 
 

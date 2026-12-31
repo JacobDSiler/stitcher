@@ -4,7 +4,7 @@ import math
 
 import bpy
 import numpy as np
-from bpy.props import BoolProperty, EnumProperty, FloatProperty, IntProperty, StringProperty
+from bpy.props import BoolProperty, EnumProperty, FloatProperty, StringProperty
 
 from .. import arrange, draft, drape, drawing, flat, mirror, reshape
 from ..drawing import draft_view
@@ -893,49 +893,8 @@ class STITCHER_OT_pattern_settings(bpy.types.Operator):
         return {"FINISHED"}
 
 
-class STITCHER_OT_add_shape(bpy.types.Operator):
-    """Add a rectangle or ellipse of an exact size beside the other patterns"""
-
-    bl_idname = "stitcher.add_shape"
-    bl_label = "Add Shape"
-    bl_options = {"REGISTER", "UNDO"}
-
-    kind: EnumProperty(name="Shape", items=[("RECTANGLE", "Rectangle", ""), ("ELLIPSE", "Ellipse", "")])
-    width: FloatProperty(name="Width (cm)", default=50, min=0.5, max=1000)
-    height: FloatProperty(name="Height (cm)", default=60, min=0.5, max=1000)
-    count: IntProperty(name="Copies", default=1, min=1, max=20)
-
-    @classmethod
-    def poll(cls, context):
-        return context.mode == "OBJECT" and not drape.running
-
-    def execute(self, context):
-        size = np.array([self.width, self.height]) / 100
-        for _ in range(self.count):
-            obj = _garment_for(context) or draft.new_garment(context)
-            g = flat.sheet(context.scene).get(obj.name)
-            at = np.zeros(2)
-            if g is not None and g.used.any():
-                turn, shift = g.matrices()
-                right = max(float((shift[p] * g.unit)[0] + np.abs(turn[p] * g.unit)[0] @ (g.high[p] - g.low[p]) / 2)
-                            for p in np.nonzero(g.used)[0])
-                at = np.array([right + 0.04, float((g.low[g.used]).min(0)[1] + g.offset[1])]) - g.offset
-            shape = (draft.rectangle if self.kind == "RECTANGLE" else draft.ellipse)(at, at + size)
-            try:
-                p = draft.add_pattern(context, obj, shape, context.scene.stitcher.draw_mesh / 1000)
-            except ValueError as error:
-                if not len(obj.data.polygons):
-                    bpy.data.objects.remove(obj)
-                self.report({"WARNING"}, str(error))
-                return {"CANCELLED"}
-            context.scene.stitcher.draw_apart = False
-            flat.selected.clear()
-            _choose(context, obj.name, p, False)
-        return {"FINISHED"}
-
-
 classes = (STITCHER_OT_draw_pattern, STITCHER_OT_start_drawing, STITCHER_OT_place_pattern, STITCHER_OT_duplicate_pattern,
-           STITCHER_OT_delete_pattern, STITCHER_OT_pattern_settings, STITCHER_OT_add_shape)
+           STITCHER_OT_delete_pattern, STITCHER_OT_pattern_settings)
 
 
 def draw_buttons(layout, context):

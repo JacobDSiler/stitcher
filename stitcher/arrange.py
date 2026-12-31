@@ -381,7 +381,8 @@ class Placing:
         places = self.turned()
         high = float(np.abs(places[:, 1]).max())
         tube = self._tube(spot, normal, high)
-        snap = 0.0 if free else 2.5 * SNAP if self.kept[3] else SNAP  # a skirt, pointed at one leg
+        middle = self.kept[3] or tube.trunk and self.even  # it belongs in the middle
+        snap = 0.0 if free else 2.5 * SNAP if middle else SNAP
         wrap = Wrap(tube, spot, GAP, snap)
         level = None if free or not tube.trunk else self._level(tube, wrap.up, places)
         if level is not None:

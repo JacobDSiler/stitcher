@@ -45,7 +45,7 @@ nav .in{display:flex;gap:18px;align-items:center}.scroll{overflow-x:auto}.links{
 #none{display:none}
 </style>
 <nav><div class="in"><input id="find" type="search" placeholder="Search the guide" aria-label="Search the guide"><div class="links scroll">
-<a href="#start">One button</a><a href="#white">Still white?</a><a href="#steps">Step by step</a><a href="#density">Density</a><a href="#finish">Finish</a><a href="#bake">Bake</a><a href="#layers">Layers and sides</a><a href="#sew">Sewing and patterns</a><a href="#sim">Simulation</a><a href="#export">Export</a><a href="#trouble">Troubleshooting</a><a href="#keys">Keys</a></div></div></nav>
+<a href="#start">One button</a><a href="#white">Still white?</a><a href="#steps">Step by step</a><a href="#density">Density</a><a href="#finish">Finish</a><a href="#bake">Bake</a><a href="#layers">Layers and sides</a><a href="#draw">Draw</a><a href="#sew">Sewing and patterns</a><a href="#sim">Simulation</a><a href="#export">Export</a><a href="#trouble">Troubleshooting</a><a href="#keys">Keys</a></div></div></nav>
 <main>
 <div id="none" class="band"><div class="in"><p>Nothing in the guide matches that. Try one word, such as “hem”, “UV” or “collar”.</p></div></div>
 
@@ -149,14 +149,29 @@ kbd{font:700 15px/1 Outfit,sans-serif;border:1.5px solid var(--soft);border-radi
 <p>To turn one yourself, click it, right-click, and choose <b>Flip Fabric Side (Normals)</b>. A lapel or collar facing is <i>meant</i> to be sewn on turned over, so its right side shows when it folds back.</p>
 <p><b>Turn All Faces Outwards</b>, in the import options, makes all faces agree across the seams. It turns lapels the wrong way, so leave it off.</p></div></section>
 
+<section id="draw" class="band"><div class="in"><h2>Draw your own garment</h2>
+<p>No MD file needed. <b>Add a mannequin</b> first (Woman or Man, under Simulation), then press <b>Draw Patterns</b> in the Stitcher tab. The 2D window opens with the pen in hand.</p>
+<figure><img class="shot" src="img/draw.png" alt="Half a front drawn against the fold line, with its mirrored half, and the finished piece wrapping around the mannequin"><figcaption style="max-width:none">Left: half a front on the fold line, the other half drawn along. Right: the finished piece follows the mouse over the body.</figcaption></figure>
+<h3>A simple top in six steps</h3>
+<ol><li>Press <kbd>F</kbd> to draw half a piece. Click the bottom of the fold line, then go round: <b>click for a corner, drag for a curve</b>. Finish on the fold line.</li>
+<li>Move the mouse onto the mannequin’s chest. The front wraps around it and lifts itself over the shoulders. <b>Click</b>.</li>
+<li>Back in the 2D window press <kbd>Esc</kbd>, then <kbd>Ctrl D</kbd> for a copy: that is the back. <b>Edit Pattern</b> <kbd>Z</kbd> raises its neckline.</li>
+<li>Look at the mannequin from behind, press <kbd>A</kbd> over the 2D window and click on the back. It lines up with the front.</li>
+<li><b>Auto Sew</b> joins the sides and shoulders. Sew curved edges, such as a sleeve into its armhole, with <b>Segment Sewing</b> <kbd>N</kbd>.</li>
+<li><b>Simulate</b>. From here it is like any other garment: retopo, finish, bake, export.</li></ol>
+<h3>Exact sizes</h3><p>Type while you draw: a number is the length, <kbd>Tab</kbd> goes on to the angle, <kbd>Enter</kbd> sets the point. For a rectangle or an ellipse it is width, <kbd>Tab</kbd>, height. All in cm. <kbd>Shift</kbd> keeps to steps of 15 degrees, <kbd>Ctrl</kbd> to whole centimetres.</p>
+<h3>Holes and darts</h3><p>Start a shape <b>inside a pattern</b> and it becomes a hole. For a dart press <kbd>D</kbd>, click the edge, then click where it ends. Type its width, <kbd>Tab</kbd>, its depth. Its two sides are sewn at once.</p>
+<h3>While placing</h3><p><kbd>R</kbd> turns the piece, <kbd>Tab</kbd> changes between the whole body and one arm or leg, <kbd>+</kbd> and <kbd>-</kbd> move it off or closer, <kbd>Alt</kbd> stops it from centring itself. A mirrored sleeve goes to the other arm by itself.</p>
+<p>Not possible yet: inner lines for pockets and pleats, and drawing on the body itself.</p></div></section>
+
 <section id="sew" class="band tint"><div class="in two"><div><h2>Sewing and patterns</h2>
 <p>MD’s names and keys. Garments from MD arrive with their seams, so this is for changes and for patterns made in Blender.</p>
-<ul><li><b>Segment Sewing</b> <kbd>N</kbd>: click two edges, near the ends where the sewing should start.</li><li><b>Free Sewing</b> <kbd>M</kbd>: click, move along the outline, click; then the same on the other piece. Type a length in cm for an exact one.</li><li><b>Edit Sewing</b> <kbd>B</kbd>: click a sewing, drag its ends, reverse it with <kbd>Ctrl B</kbd>, or delete it.</li><li>Hold <kbd>Shift</kbd> on the second side to sew one piece to several.</li><li><b>Auto Sew</b> pairs edges that touch, without an MD file.</li></ul>
+<ul><li><b>Segment Sewing</b> <kbd>N</kbd>: click two edges, near the ends where the sewing should start.</li><li><b>Free Sewing</b> <kbd>M</kbd>: click, move along the outline, click; then the same on the other piece. Type a length in cm for an exact one.</li><li><b>Edit Sewing</b> <kbd>B</kbd>: click a sewing, drag its ends, reverse it with <kbd>Ctrl B</kbd>, or delete it.</li><li>Hold <kbd>Shift</kbd> on the second side to sew one piece to several.</li><li><b>Auto Sew</b> pairs edges that touch, or that face each other on the body, without an MD file.</li></ul>
 <h3>2D Pattern Window</h3><p>The flat patterns beside the 3D view. Click one in either view to pick it in both. <b>Edit Pattern</b> <kbd>Z</kbd> moves points and edges, <b>Curve</b> <kbd>C</kbd> bends them, <kbd>X</kbd> adds a point. The garment re-drapes by itself, and mirrored pieces change along.</p>
 <h3>Half a pattern: Unfold</h3><p>Right-click a <b>straight edge</b> in the 2D window and choose <b>Unfold at This Edge</b>. The half becomes a whole, and its sewing is mirrored too. If a sewing has nothing to go to yet, unfold the piece it is sewn to as well.</p>
 <h3>Symmetrize</h3><p>Right-click a pattern and choose <b>Symmetrize</b>. A piece worn across the middle gets two equal halves, and <b>the half you clicked stays</b>. For a sleeve or a front, the one on the other side is made to match, or made anew if there is none.</p>
 <p>Both stay <b>linked</b>: a dashed blue line marks the mirror, and from then on a change on one side happens on the other. <b>Remove Mirror Link</b> ends that. If something can’t be mirrored, a message says why and nothing changes.</p>
-<p>Not possible yet: unfolding, mirroring, cutting a pattern in two, or drawing a new one.</p></div>
+<p>Not possible yet: cutting a pattern in two.</p></div>
 <figure><img class="shot" src="img/sewing.png" alt="The Sewing panel"><figcaption>The Sewing panel shows while the original garment is selected.</figcaption></figure></div></section>
 
 <section id="sim" class="band"><div class="in"><h2>Simulation</h2>
@@ -186,9 +201,9 @@ kbd{font:700 15px/1 Outfit,sans-serif;border:1.5px solid var(--soft);border-radi
 <tr><td>It takes long</td><td>Progress is at the top of the tab, with an X to stop. 1K textures and Even density are quickest. A GPU enabled in Preferences &gt; System speeds up the bake.</td></tr></tbody></table></div></section>
 
 <section id="keys" class="band tint"><div class="in"><h2>Keys in the 2D Pattern Window</h2>
-<table class="stack"><tbody><tr><td><kbd>Click</kbd></td><td>Pick a pattern; Shift adds more</td></tr><tr><td><kbd>Right-click</kbd></td><td>Unfold, symmetrize, flip, edit and reset</td></tr><tr><td><kbd>G</kbd> <kbd>R</kbd></td><td>Move, turn (Ctrl for 15 degree steps)</td></tr><tr><td><kbd>Z</kbd> <kbd>C</kbd> <kbd>X</kbd></td><td>Edit Pattern, Curve, Add Point</td></tr><tr><td><kbd>B</kbd> <kbd>N</kbd> <kbd>M</kbd></td><td>Edit, Segment and Free Sewing</td></tr><tr><td><kbd>Home</kbd></td><td>Show everything</td></tr></tbody></table></div></section>
+<table class="stack"><tbody><tr><td><kbd>Click</kbd></td><td>Pick a pattern; Shift adds more</td></tr><tr><td><kbd>Right-click</kbd></td><td>Unfold, symmetrize, flip, edit and reset</td></tr><tr><td><kbd>G</kbd> <kbd>R</kbd></td><td>Move, turn (Ctrl for 15 degree steps)</td></tr><tr><td><kbd>H</kbd> <kbd>S</kbd> <kbd>E</kbd> <kbd>D</kbd></td><td>Draw: pen, rectangle, ellipse, dart</td></tr><tr><td><kbd>A</kbd></td><td>Place on Body</td></tr><tr><td><kbd>Ctrl D</kbd> <kbd>F2</kbd> <kbd>Del</kbd></td><td>Duplicate, name and mesh size, delete</td></tr><tr><td><kbd>Z</kbd> <kbd>C</kbd> <kbd>X</kbd></td><td>Edit Pattern, Curve, Add Point</td></tr><tr><td><kbd>B</kbd> <kbd>N</kbd> <kbd>M</kbd></td><td>Edit, Segment and Free Sewing</td></tr><tr><td><kbd>Home</kbd></td><td>Show everything</td></tr></tbody></table></div></section>
 </main>
-<footer class="band" style="background:var(--denim);color:#dfe5fb"><div class="in"><p style="margin:0">Guide for Stitcher 2.23. Stitcher is not affiliated with or endorsed by CLO Virtual Fashion.</p></div></footer>
+<footer class="band" style="background:var(--denim);color:#dfe5fb"><div class="in"><p style="margin:0">Guide for Stitcher 2.24. Stitcher is not affiliated with or endorsed by CLO Virtual Fashion.</p></div></footer>
 <script>{
 const box=document.getElementById('find'),parts=[...document.querySelectorAll('main section')],none=document.getElementById('none');
 box.addEventListener('input',()=>{const words=box.value.toLowerCase().split(/\s+/).filter(Boolean);let seen=0;
