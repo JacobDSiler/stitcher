@@ -347,7 +347,7 @@ def sheet(scene=None):
         _arranged["names"] = set(out)
         changed = True
     known = _arranged.get("laid", {})
-    if changed and set(known) == set(out):  # reread: everything stays where it was
+    if changed and out and set(out) == set(known):  # reread: everything stays where it was
         for name, g in out.items():
             g.offset, g.unit = known[name]
         changed = False
@@ -376,6 +376,25 @@ def reread(name):
     _garments.pop(name, None)
     _arranged["laid"] = {}
     touch()
+
+
+def reread_in_place(obj):
+    """A garment has other patterns now. The rest of the sheet stays where it is."""
+    laid = dict(_arranged.get("laid") or {})
+    unit = next((u for _o, u in laid.values()), 1.0)
+    laid.setdefault(obj.name, (np.zeros(2), unit))
+    _garments.pop(obj.name, None)
+    names = {o.name for o in bpy.context.scene.objects
+             if is_garment(o) and o.visible_get(view_layer=bpy.context.view_layer)}
+    if names <= set(laid):
+        _arranged["laid"], _arranged["names"] = {n: laid[n] for n in names}, None
+    touch()
+
+
+def frame():
+    """Metres per unit of the sheet. An empty sheet is a metre wide."""
+    laid = _arranged.get("laid") or {}
+    return next((u for _o, u in laid.values()), 1.0)
 
 
 def forget():

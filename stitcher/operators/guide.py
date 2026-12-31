@@ -32,7 +32,7 @@ def next_step(context):
     if obj is None or obj.type != "MESH" or "md_pattern" not in obj.data.attributes:
         garment = flip_sides._meant(context)
         if garment is None:
-            return ["Start: pick an MD file"], "FORWARD"
+            return ["Start: pick an MD file,", "or draw your own patterns"], "FORWARD"
         return ["Click a garment to go on"], "FORWARD"
     if "stitcher_source" in obj:
         if has_look(obj):

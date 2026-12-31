@@ -213,13 +213,15 @@ class STITCHER_MT_pattern(bpy.types.Menu):
     bl_label = "Pattern"
 
     def draw(self, context):
-        from . import mirror_patterns
+        from . import draw_pattern, mirror_patterns
 
         layout = self.layout
         if flat.selected:
             layout.operator_context = "EXEC_DEFAULT"
             mirror_patterns.draw_menu(layout, context)
             layout.separator()
+        draw_pattern.draw_menu(layout, context)
+        layout.separator()
         draw_menu(layout, context)
         layout.separator()
         layout.operator_context = "INVOKE_DEFAULT"

@@ -368,7 +368,10 @@ class STITCHER_PT_sheet(bpy.types.Panel):
 
     def draw(self, context):
         layout = self.layout
+        from . import draw_pattern
+
         layout.prop(context.scene.stitcher, "show_patterns")
+        draw_pattern.draw_buttons(layout, context)
         col = layout.column(align=True)
         col.scale_y = 1.3
         col.operator("stitcher.edit_pattern", text="Edit Pattern (Z)").mode = "POINTS"
@@ -406,6 +409,10 @@ class STITCHER_PT_sheet(bpy.types.Panel):
 
 def _header(self, context):
     if context.mode == "OBJECT" and flat.is_window(context.area):
+        row = self.layout.row(align=True)
+        for text, mode in (("Pen", "PEN"), ("Rectangle", "RECTANGLE"), ("Ellipse", "ELLIPSE"), ("Dart", "DART")):
+            row.operator("stitcher.draw_pattern", text=text).mode = mode
+        row.operator("stitcher.place_pattern", text="Place")
         row = self.layout.row(align=True)
         row.operator("stitcher.edit_pattern", text="Pattern").mode = "POINTS"
         row.operator("stitcher.edit_pattern", text="Curve").mode = "CURVE"
@@ -458,6 +465,13 @@ def register():
     add("stitcher.edit_pattern", "Z", properties={"mode": "POINTS"})
     add("stitcher.edit_pattern", "C", properties={"mode": "CURVE"})
     add("stitcher.edit_pattern", "X", properties={"mode": "ADD"})
+    from .draw_pattern import MODES
+
+    for key, mode in MODES.items():
+        add("stitcher.draw_pattern", key, properties={"mode": mode})
+    add("stitcher.place_pattern", "A")
+    add("stitcher.delete_pattern", "DEL")
+    add("stitcher.pattern_settings", "F2")
     for key, name in TOOL_KEYS.items():
         add(f"stitcher.{name}", key)
 

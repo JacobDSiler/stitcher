@@ -16,7 +16,8 @@ _cloth = {}  # object name -> _Cloth
 _seams = {"key": None, "lines": [], "shapes": {}}
 _highlight = {"key": None, "batch": None}
 _shaders = {}
-tool = {}  # what Edit Pattern is showing
+tool = {}  # what Edit Pattern, or a drawing tool, is showing
+owner = [None]  # the tool started last; an earlier one stops when it sees that
 BAD = (1.0, 0.25, 0.2, 1.0)
 
 
@@ -412,9 +413,9 @@ def _draw_names():
             blf.color(0, *((*SELECTED, 1.0) if chosen else (1, 1, 1, 0.85)))
             blf.position(0, x0 - width / 2, y0 - height / 2, 0)
             blf.draw(0, g.names[p])
-    if not garments:
+    if not garments and not tool:
         blf.color(0, 1, 1, 1, 0.7)
-        text = "Import or select a garment to see its patterns here"
+        text = "Press H to draw a pattern, S for a rectangle, E for an ellipse. Or import a garment"
         blf.position(0, (region.width - blf.dimensions(0, text)[0]) / 2, region.height / 2, 0)
         blf.draw(0, text)
     blf.disable(0, blf.SHADOW)

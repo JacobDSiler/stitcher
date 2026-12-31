@@ -32,7 +32,9 @@ class STITCHER_PT_main(bpy.types.Panel):
         row.operator("stitcher.guide", text="", icon="HELP")
         production.draw_settings(layout, context)
 
-        layout.operator("stitcher.pattern_window", icon="UV", depress=bool(flat.windows()))
+        row = layout.row(align=True)
+        row.operator("stitcher.start_drawing", icon="GREASEPENCIL")
+        row.operator("stitcher.pattern_window", icon="UV", depress=bool(flat.windows()))
         clearance.draw_button(layout, context)
 
         # Imports still being read

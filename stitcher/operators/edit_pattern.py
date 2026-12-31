@@ -64,6 +64,7 @@ The garment follows. Shift picks several points, digits set an exact distance"""
                 reshape.prepare(obj)
             except ValueError as error:
                 self.report({"WARNING"}, str(error))
+        sheet.owner[0] = self
         context.window_manager.modal_handler_add(self)
         self._hint(context)
         self._show()
@@ -214,6 +215,10 @@ The garment follows. Shift picks several points, digits set an exact distance"""
     # -- events ----------------------------------------------------------
 
     def modal(self, context, event):
+        if sheet.owner[0] is not self:  # another tool took over
+            if self.edit is not None:
+                self.edit.undo()
+            return {"FINISHED", "PASS_THROUGH"}
         if context.window is None or context.mode != "OBJECT" or not flat.windows():
             return self._stop(context)
         if event.type == "TIMER" or event.type.startswith("TIMER"):
@@ -257,6 +262,9 @@ The garment follows. Shift picks several points, digits set an exact distance"""
                 if operator.poll():
                     operator("INVOKE_DEFAULT")
                 return {"FINISHED"}
+            if event.type in {"H", "S", "E", "D", "A"} and not event.shift:  # drawing, placing on the body
+                self._stop(context)
+                return {"FINISHED", "PASS_THROUGH"}
             if event.type in {"G", "R"}:  # arranging is another tool
                 self._stop(context)
                 return {"FINISHED", "PASS_THROUGH"}
