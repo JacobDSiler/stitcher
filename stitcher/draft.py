@@ -6,6 +6,7 @@ sewing to baking, is the same.
 """
 
 import math
+import re
 from dataclasses import dataclass, field
 
 import bmesh
@@ -234,7 +235,7 @@ def new_garment(context):
     return obj
 
 
-def _weave(obj, garment, number, points, world, tris, reuse=None, faces=None):
+def _weave(obj, garment, number, points, world, tris, reuse=None, faces=None, like=None):
     """Write one pattern to the mesh: ``points`` flat, ``world`` in the object's space.
     ``reuse`` has {point: mesh vertex} for what is there already, and ``faces`` the ones it
     takes the place of. Returns the mesh vertex of every point."""
@@ -249,6 +250,11 @@ def _weave(obj, garment, number, points, world, tris, reuse=None, faces=None):
         slot = me.polygons[int(faces[0])].material_index
         if "md_garment" in names:
             group = me.attributes["md_garment"].data[int(faces[0])].value
+    if like is not None:  # the same cloth as another pattern
+        first = me.polygons[int(_faces_of(obj, garment, like)[0])]
+        slot = first.material_index
+        if "md_garment" in names:
+            group = me.attributes["md_garment"].data[first.index].value
     printed = None  # the print lies on this pattern as it did
     if faces is not None and "Fabric" in me.uv_layers:
         mine = np.nonzero(garment.owner[garment.corners] == number)[0]
@@ -334,7 +340,7 @@ def _known(context, obj, corners):
 
 
 def stands(context, obj, points):
-    """Where a new piece stands in the world: before the body, laid out as on the sheet."""
+    """Where a new piece stands in the world: beside the body, laid out as on the sheet."""
     if STAND not in obj:
         middle = (points.min(0) + points.max(0)) / 2
         body = drape.body_parts(context.scene)
@@ -342,7 +348,7 @@ def stands(context, obj, points):
             obj[STAND] = [-middle[0], -0.15, 1.15 - middle[1]]
         else:
             low, high = body[0].min(0), body[0].max(0)
-            obj[STAND] = [(low[0] + high[0]) / 2 - middle[0], low[1] - 0.12,
+            obj[STAND] = [high[0] + 0.12 - points[:, 0].min(), (low[1] + high[1]) / 2,
                           low[2] + 0.68 * (high[2] - low[2]) - middle[1]]
     x, y, z = obj[STAND]
     return np.column_stack([points[:, 0] + x, np.full(len(points), y), points[:, 1] + z])
@@ -351,6 +357,21 @@ def stands(context, obj, points):
 def _to_object(obj, world):
     m = np.array(obj.matrix_world.inverted())
     return world @ m[:3, :3].T + m[:3, 3]
+
+
+def _listed(obj, g, number, name, index):
+    """Add a new pattern to what is stored about the garment's patterns."""
+    names = list(obj.get("md_pattern_names", []))
+    if g is not None:
+        names += [g.names[k] for k in range(len(names), number)]
+        if flat.PLACE in obj:
+            stored = np.zeros((number + 1, 3))
+            stored[:g.count] = g.places
+            obj[flat.PLACE] = stored.reshape(-1).tolist()
+    obj["md_pattern_names"] = [*names, name]
+    if "md_pattern_origins" in obj:
+        obj["md_pattern_origins"] = [*obj["md_pattern_origins"], int(index.min())]
+        obj["md_pattern_indices"] = [*obj.get("md_pattern_indices", []), -1]
 
 
 def add_pattern(context, obj, nodes, spacing, name="", fold=None):
@@ -373,16 +394,7 @@ def add_pattern(context, obj, nodes, spacing, name="", fold=None):
     g = flat.FlatGarment(obj) if len(obj.data.polygons) else None
     number = max(g.count if g else 0, len(names))
     index = _weave(obj, g, number, points, _to_object(obj, stands(context, obj, points)), tris)
-    if g is not None:
-        names += [g.names[k] for k in range(len(names), number)]
-        if flat.PLACE in obj:
-            stored = np.zeros((number + 1, 3))
-            stored[:g.count] = g.places
-            obj[flat.PLACE] = stored.reshape(-1).tolist()
-    obj["md_pattern_names"] = [*names, name or f"Piece {number + 1}"]
-    if "md_pattern_origins" in obj:
-        obj["md_pattern_origins"] = [*obj["md_pattern_origins"], int(index.min())]
-        obj["md_pattern_indices"] = [*obj.get("md_pattern_indices", []), -1]
+    _listed(obj, g, number, name or f"Piece {number + 1}", index)
     _known(context, obj, index[ends])
     if smooth:  # points on a curve can be taken hold of later, like corners
         g = flat.sheet(context.scene).get(obj.name) or flat.FlatGarment(obj)
@@ -595,6 +607,53 @@ def set_fineness(context, obj, garment, pattern, spacing):
     line = reshape.Outline(garment, pattern, context.scene.stitcher)
     remesh(context, obj, garment, pattern, _outer_first(garment, line), spacing)
     _known(context, obj, [])
+
+
+def duplicate(context, obj, garment, pattern, linked=False):
+    """The same pattern again, in a free place on the sheet: a back from a front. ``linked``:
+    they change together from now on. Returns its number."""
+    from . import mirror
+
+    g = garment
+    line = reshape.Outline(g, pattern, context.scene.stitcher)
+    mine = np.nonzero(g.owner == pattern)[0]
+    here = g.on_sheet(mine) * g.unit - g.offset
+    low, high = here.min(0), here.max(0)
+    boxes = []
+    for p in np.nonzero(g.used)[0]:
+        there = g.on_sheet(np.nonzero(g.owner == p)[0]) * g.unit - g.offset
+        boxes.append((there.min(0), there.max(0)))
+    step = np.array([high[0] - low[0] + 0.04, 0.0])
+    while any((low + step < b + 0.02).all() and (high + step > a - 0.02).all() for a, b in boxes):
+        step[0] += 0.02
+    points = here + step
+    tris = np.searchsorted(mine, g.tris[g.tri_owner == pattern])
+    ends = np.searchsorted(mine, np.unique(np.concatenate([np.asarray(r)[k] for r, k in zip(line.runs, line.points)])))
+    marks = reshape.marks_of(g)[mine]
+    ends = ends[marks[ends] == 0]  # a sewing goes on round a curve
+    number = max(g.count, len(obj.get("md_pattern_names", [])))
+    base, k = re.sub(r" Copy( \d+)?$", "", g.names[pattern]), 1
+    while (name := f"{base} Copy" + f" {k}" * (k > 1)) in g.names:
+        k += 1
+    index = _weave(obj, g, number, points, _to_object(obj, stands(context, obj, points)), tris, like=pattern)
+    _listed(obj, g, number, name, index)
+    _known(context, obj, index[ends])
+    if marks.any():
+        new = flat.sheet(context.scene).get(obj.name) or flat.FlatGarment(obj)
+        for value in np.unique(marks[marks != 0]):
+            reshape._mark(obj, new, np.nonzero(np.isin(new.place_of, index[marks == value]) & (new.owner == number))[0],
+                          int(value))
+        flat.reread_in_place(obj)
+    turn = g.matrices()[0][pattern] * g.unit
+    first = layout(g)[mine[0]]
+    way = mirror.Link(pattern, number, turn, points[0] - turn @ first)
+    for link in mirror.links_of(obj):
+        if link.a == link.b == pattern:  # its own halves
+            whole = way.back().then(link).then(way)
+            mirror.add_link(obj, mirror.Link(number, number, whole.turn, whole.shift))
+    if linked:
+        mirror.add_link(obj, way)
+    return number
 
 
 def delete_patterns(context, obj, patterns):

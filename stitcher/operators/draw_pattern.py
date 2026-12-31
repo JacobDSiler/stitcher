@@ -4,7 +4,7 @@ import math
 
 import bpy
 import numpy as np
-from bpy.props import EnumProperty, FloatProperty, IntProperty, StringProperty
+from bpy.props import BoolProperty, EnumProperty, FloatProperty, IntProperty, StringProperty
 
 from .. import arrange, draft, drape, drawing, flat, mirror, reshape
 from ..drawing import draft_view
@@ -37,6 +37,7 @@ class Ghost:
     def __init__(self):
         self.placing = None
         self.angle = self.away = 0.0
+        self.whole = None
         self.note = ""
 
     def hover(self, context, view, picked, free):
@@ -52,7 +53,7 @@ class Ghost:
             except mirror.Refused as error:
                 self.note = str(error)
                 return self.clear()
-        now.angle, now.away = self.angle, self.away
+        now.angle, now.away, now.whole = self.angle, self.away, self.whole
         start, way = arrange.ray(view)
         hit, normal, _face, _far = now.body.tree.ray_cast(start, way)
         if hit is None:
@@ -69,10 +70,10 @@ class Ghost:
     def drop(self, context):
         """Leave the piece where it is shown. Returns the patterns placed, if any."""
         if self.placing is None or not draft_view.ghost:
-            return []
+            return [], ""
         placed, name = self.placing.keep(context), self.placing.wrap.place
         self.clear()
-        self.angle = self.away = 0.0
+        self.angle, self.away, self.whole = 0.0, 0.0, None
         return placed, name
 
     def clear(self):
@@ -86,6 +87,8 @@ class Ghost:
             return False
         if event.type == "R":
             self.angle += -math.pi / 2 if event.shift else math.pi / 2
+        elif event.type == "TAB" and self.placing is not None and self.placing.kept is not None:
+            self.whole = not self.placing.kept[0].trunk  # the whole body, or the leg or arm
         elif event.type in {"NUMPAD_PLUS", "EQUAL"}:
             self.away += 0.005
         elif event.type in {"NUMPAD_MINUS", "MINUS"}:
@@ -430,7 +433,7 @@ Type numbers for exact sizes in cm. Start inside a pattern to cut a hole. Then p
             self.ghost.hover(context, view, self.last, event.alt)
             drawing.redraw()
             self._label(view, self.ghost.note or draft_view.ghost.get("label", ""), bool(self.ghost.note))
-            drawing.set_status(context, "Click: Put the piece here   |   R: Turn it   |   + and -: Further off or closer   "
+            drawing.set_status(context, "Click: Put the piece here   |   R: Turn it   |   Tab: Body or limb   |   + and -: Further off or closer   "
                                         "|   Alt: Do not snap to the middle   |   Esc: Exit")
             return {"RUNNING_MODAL"} if event.type != "MOUSEMOVE" else {"PASS_THROUGH"}
         if event.type == "LEFTMOUSE" and event.value == "PRESS" and draft_view.ghost:
@@ -731,7 +734,7 @@ It wraps around there without stretching. A mirrored piece goes to the other sid
     def _hint(self, context):
         picked = len(flat.selected) == 1
         drawing.set_status(context, "Place on Body:  " + (
-            "Click the spot it belongs to   |   R: Turn it   |   + and -: Further off or closer   |   "
+            "Click the spot it belongs to   |   R: Turn it   |   Tab: Body or limb   |   + and -: Further off or closer   |   "
             "Alt: Do not snap to the middle   |   " if picked else "") + "Click a piece in the 2D window to take it   |   Esc: Exit")
 
     def modal(self, context, event):
@@ -787,6 +790,36 @@ It wraps around there without stretching. A mirrored piece goes to the other sid
 
     def cancel(self, context):
         self._stop(context)
+
+
+class STITCHER_OT_duplicate_pattern(bpy.types.Operator):
+    """The picked pieces again, beside the others: a back from a front, without drawing it twice"""
+
+    bl_idname = "stitcher.duplicate_pattern"
+    bl_label = "Duplicate"
+    bl_options = {"REGISTER", "UNDO"}
+
+    linked: BoolProperty(name="Linked", default=False,
+                         description="Reshaping one reshapes the other as well")
+
+    @classmethod
+    def poll(cls, context):
+        return context.mode == "OBJECT" and bool(flat.selected) and not drape.running
+
+    def execute(self, context):
+        made = []
+        for name, p in sorted(flat.selected):
+            g = flat.sheet(context.scene).get(name)
+            if g is None or p >= g.count or not g.used[p]:
+                continue
+            made.append((name, draft.duplicate(context, context.scene.objects[name], g, p, self.linked)))
+        if not made:
+            return {"CANCELLED"}
+        flat.selected.clear()
+        flat.selected.update(made)
+        flat.touch()
+        drawing.tag_dirty()
+        return {"FINISHED"}
 
 
 class STITCHER_OT_delete_pattern(bpy.types.Operator):
@@ -901,8 +934,8 @@ class STITCHER_OT_add_shape(bpy.types.Operator):
         return {"FINISHED"}
 
 
-classes = (STITCHER_OT_draw_pattern, STITCHER_OT_start_drawing, STITCHER_OT_place_pattern, STITCHER_OT_delete_pattern,
-           STITCHER_OT_pattern_settings, STITCHER_OT_add_shape)
+classes = (STITCHER_OT_draw_pattern, STITCHER_OT_start_drawing, STITCHER_OT_place_pattern, STITCHER_OT_duplicate_pattern,
+           STITCHER_OT_delete_pattern, STITCHER_OT_pattern_settings, STITCHER_OT_add_shape)
 
 
 def draw_buttons(layout, context):
@@ -927,6 +960,7 @@ def draw_menu(layout, context):
     layout.operator_context = "INVOKE_DEFAULT"
     if flat.selected:
         layout.operator("stitcher.place_pattern", icon="OUTLINER_OB_ARMATURE")
+        layout.operator("stitcher.duplicate_pattern", icon="DUPLICATE")
         layout.operator("stitcher.pattern_settings", icon="GREASEPENCIL")
         layout.operator("stitcher.delete_pattern", icon="X")
     else:
@@ -936,10 +970,9 @@ def draw_menu(layout, context):
 
 def register():
     safe_register_classes(classes)
-    draft_view.register_draw_handler()
 
 
 def unregister():
     sheet.tool.clear()
-    draft_view.unregister_draw_handler()
+    draft_view.ghost.clear()
     safe_unregister_classes(classes)

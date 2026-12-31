@@ -19,7 +19,7 @@ import bpy
 
 from . import detection, drape, drawing, identity, jobs, matching, operators, pairing_ops, panels, properties, sides, stitching, toolbar
 from .data import sew_pairs as data_sew_pairs
-from .drawing import pattern_window as sheet_drawing, sew_indicators, sides_view
+from .drawing import draft_view, pattern_window as sheet_drawing, sew_indicators, sides_view
 from .operators import (
     add_finish, add_mannequin, bake_maps, clearance, deform_density, edit_pattern, edit_sewing, export_pdf, findings, flip_sides, free_sewing, garments, guide,
     import_md, magic_run, draw_pattern, mirror_patterns, pattern_window, production, reduce, retopo, retopo_native, retopo_prep, sew_free,
@@ -104,6 +104,7 @@ def register():
     drawing.register_draw_handler()
     sew_indicators.register_draw_handler()
     sheet_drawing.register_draw_handler()
+    draft_view.register_draw_handler()  # over the patterns
     if _depsgraph_update_handler not in bpy.app.handlers.depsgraph_update_post:
         bpy.app.handlers.depsgraph_update_post.append(_depsgraph_update_handler)
 
@@ -119,6 +120,7 @@ def unregister():
             pass
 
     _try(lambda: bpy.app.handlers.depsgraph_update_post.remove(_depsgraph_update_handler))
+    _try(draft_view.unregister_draw_handler)
     _try(sheet_drawing.unregister_draw_handler)
     _try(sew_indicators.unregister_draw_handler)
     _try(drawing.unregister_draw_handler)

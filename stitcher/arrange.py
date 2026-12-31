@@ -11,10 +11,12 @@ from dataclasses import dataclass
 import numpy as np
 from mathutils.bvhtree import BVHTree
 
-from . import drape, flat
+from . import drape, flat, linalg
 from .mirror import Refused, group, layout, world
 
 GAP = 0.018  # off the skin, metres
+LEVEL = 0.04  # metres, up and down
+ABOVE = 0.05  # above the shoulders
 SNAP = 0.045  # how near to the middle of the front counts as there, metres
 UP = np.array([0.0, 0.0, 1.0])
 
@@ -70,6 +72,15 @@ class Body:
         self.heart = np.array([(self.low[0] + self.high[0]) / 2, float(np.median(chest[:, 1])),
                                self.low[2] + 0.72 * self.tall])
 
+    @property
+    def shoulder(self):
+        """Height of the shoulders, halfway between neck and arm."""
+        if not hasattr(self, "_shoulder"):
+            off = np.abs(self.verts[:, 0] - self.heart[0]) / self.tall
+            there = self.verts[(off > 0.066) & (off < 0.088), 2]
+            self._shoulder = float(there.max()) if len(there) else float(self.verts[:, 2].max())
+        return self._shoulder
+
     def rings(self, point, axis):
         """The closed lines where a plane cuts the body: [(n, 3)]."""
         d = (self.verts - point) @ axis
@@ -113,8 +124,9 @@ class Body:
         ring = best[1]
         return float(np.linalg.norm(np.roll(ring, -1, 0) - ring, axis=1).sum()), ring
 
-    def tube(self, spot, normal, reach):
-        """The part of the body around a spot of its skin, for ``reach`` metres each way."""
+    def tube(self, spot, normal, reach, whole=False):
+        """The part of the body around a spot of its skin, for ``reach`` metres each way.
+        ``whole``: around the body, even when pointing at a leg or an arm."""
         start = spot - normal * 0.004
 
         def cost(way):
@@ -124,14 +136,19 @@ class Body:
         def way(lean, tip):
             return np.array([math.sin(lean) * math.cos(tip), math.sin(tip), math.cos(lean) * math.cos(tip)])
 
+        # Between the arms it is the trunk or the head, whatever loop is shortest there. Above
+        # the armpits a level cut takes in the arms: measured just beneath them.
+        high = (spot[2] - self.low[2]) / self.tall
+        core = whole or high > 0.5 and abs(spot[0] - self.heart[0]) < 0.085 * self.tall
+        level = high if 0.82 < high < 0.87 else 0.91 if high >= 0.87 else min(max(high, 0.52), 0.7)
         lean, tip = 0.0, 0.0
         found = {0.0: cost(way(0, 0))}
-        for a in np.radians(np.arange(-75, 91, 15)):
+        for a in () if core else np.radians(np.arange(-75, 91, 15)):
             found.setdefault(float(a), cost(way(a, 0)))
         lean = min(found, key=found.get)
         now = found[lean]
         step = math.radians(8)
-        while step > math.radians(2):
+        while step > math.radians(2) and not core:
             tries = {(lean + i * step, tip + j * step): 0.0 for i, j in ((1, 0), (-1, 0), (0, 1), (0, -1))}
             tries = {k: cost(way(*k)) for k in tries}
             k = min(tries, key=tries.get)
@@ -140,18 +157,30 @@ class Body:
             else:
                 step /= 2
         axis = way(lean, tip)
-        long, ring = self._ring_at(start, axis, spot)
-        if ring is None:
-            raise Refused("Point at the body")
+        if core:
+            here = np.array([self.heart[0], self.heart[1], self.low[2] + level * self.tall])
+            rings = [r for r in self.rings(here, UP) if abs(r[:, 0].mean() - self.heart[0]) < 0.05 * self.tall]
+            if not rings:
+                raise Refused("Point at the body")
+            ring = max(rings, key=lambda r: np.ptp(r, axis=0).max())
+        else:
+            _long, ring = self._ring_at(start, axis, spot)
+            if ring is None:
+                raise Refused("Point at the body")
         middle = ring.mean(0)
-        trunk = abs(axis[2]) > 0.85 and abs(middle[0] - self.heart[0]) < 0.04 * self.tall
+        trunk = core or abs(axis[2]) > 0.85 and abs(middle[0] - self.heart[0]) < 0.04 * self.tall
         if trunk:  # upright, and about the middle of the body
             axis = UP
-            long, ring = self._ring_at(start, axis, spot)
-            middle = ring.mean(0)
+            if not core:
+                _long, ring = self._ring_at(start, axis, spot)
+                middle = ring.mean(0)
             middle[0] = self.heart[0]
         elif axis @ (self.heart - middle) < 0:
             axis = -axis
+        if not trunk:
+            axis, ring = self._along(ring, axis, reach)
+            middle = ring.mean(0)
+        long = float(np.linalg.norm(np.roll(ring, -1, 0) - ring, axis=1).sum())
         x, y = _across(axis)
         flat2 = (ring - middle) @ np.stack([x, y], 1)
         points, base = [flat2], _hull(flat2)
@@ -169,18 +198,53 @@ class Body:
                     points.append(q)
         return Tube(self._name(middle, trunk, spot), middle, axis, x, y, _hull(np.concatenate(points)), trunk)
 
+    def _along(self, ring, axis, reach):
+        """The way a limb runs, from the middles of its cuts: the shortest loop at a shoulder
+        or a hip lies askew."""
+        middle = ring.mean(0)
+        long = float(np.linalg.norm(np.roll(ring, -1, 0) - ring, axis=1).sum())
+        for _ in range(3):
+            found = [middle]
+            for way in (1, -1):
+                at = middle
+                for _step in range(5):
+                    at = at + axis * way * min(reach, 0.25) / 5
+                    near = [(np.linalg.norm(r.mean(0) - at), r) for r in self.rings(at, axis)]
+                    near = [(far, r) for far, r in near if far < 0.12 * long + 0.02 and np.linalg.norm(
+                        np.roll(r, -1, 0) - r, axis=1).sum() < (1.1 if way > 0 else 1.3) * long]
+                    if not near:
+                        break
+                    at = min(near, key=lambda n: n[0])[1].mean(0)
+                    found.append(at)
+            if len(found) < 3:
+                break
+            found = np.array(found)
+            way = linalg.svd(found - found.mean(0))[2][0]
+            way = way if way @ axis > 0 else -way
+            same = way @ axis > 0.9995
+            axis = way
+            middle = found.mean(0)
+            here = [r for r in self.rings(middle, axis)
+                    if np.linalg.norm(np.roll(r, -1, 0) - r, axis=1).sum() < 1.3 * long]
+            if here:
+                ring = min(here, key=lambda r: np.linalg.norm(r.mean(0) - middle))
+                middle = ring.mean(0)
+            if same:
+                break
+        return axis, ring
+
     def _name(self, middle, trunk, spot):
         high = (spot[2] - self.low[2]) / self.tall
         if trunk:
-            return "Head" if high > 0.84 else "Body"
+            return "Body" if high < 0.82 else "Neck" if high < 0.87 else "Head"
         side = "Left" if middle[0] > self.heart[0] else "Right"  # as the wearer says it
-        return f"{side} {'Leg' if high < 0.45 and abs(middle[0] - self.heart[0]) < 0.11 * self.tall else 'Arm'}"
+        return f"{side} {'Leg' if high < 0.5 and abs(middle[0] - self.heart[0]) < 0.12 * self.tall else 'Arm'}"
 
 
 class Wrap:
     """Rolls flat places around a part of the body."""
 
-    def __init__(self, tube, spot, gap, snap=True):
+    def __init__(self, tube, spot, gap, snap=SNAP, to=None):
         self.tube = tube
         self.place = tube.name
         turn = np.radians(np.arange(0, 360, 10))
@@ -199,12 +263,15 @@ class Wrap:
         p = np.array([d @ tube.x, d @ tube.y])
         self.up = float(d @ tube.axis)
         self.start = self._towards(p)
-        if snap:
+        self.to = to
+        if to is not None:  # as decided before it was moved further off
+            self.start = self._towards(to)
+        elif snap:
             for name, way in self._places():
                 there = self._towards(way)
                 off = (self.start - there + self.long / 2) % self.long - self.long / 2
-                if abs(off) < min(SNAP, 0.12 * self.long):
-                    self.start = there
+                if abs(off) < min(snap, 0.12 * self.long):
+                    self.start, self.to = there, way
                     self.place = f"{tube.name}, {name}" if name else tube.name
                     break
 
@@ -277,19 +344,31 @@ class Placing:
         self.half = (garment.high[pattern] - garment.low[pattern]) / 2
         self.angle = 0.0  # turned by hand, quarter by quarter
         self.away = 0.0  # further off, by hand
+        self.whole = None  # around the body (True) or the limb (False), by hand
+        # A skirt reaches above the legs and is alike left and right; half a pair of trousers is not
+        line = garment.local[mine]
+        rows = np.linspace(-0.45, 0.45, 13) * 2 * self.half[1]
+        near = [line[np.abs(line[:, 1] - y) < max(0.015, self.half[1] / 10), 0] for y in rows]
+        self.even = all(abs(r.min() + r.max()) < 0.05 * self.half[0] + 0.01 for r in near if len(r))
         self._others()
         self.kept = None
 
     def _others(self):
         """Cloth that is on the body already: this piece goes over it."""
-        points = []
+        points, which = [], []
         for name, g in flat.sheet(self.scene).items():
             obj = self.scene.objects.get(name)
             if obj is None or name in drape.running:
                 continue
             w = world(obj, g)
             here = np.ones(len(w), bool) if name != self.garment.name else g.owner != self.pattern
-            points.append(w[here][:: max(1, len(w) // 20000)])
+            step = max(1, len(w) // 20000)
+            points.append(w[here][::step])
+            which.append(g.owner[here][::step] + 1000 * len(which))
+        g, w = self.garment, world(self.obj, self.garment)
+        self.levels = [(g.names[p], float(z.min()), float(z.max())) for p in self.obj.get(PLACED, [])
+                       if p != self.pattern and p < g.count and g.used[p] for z in [w[g.owner == p, 2]]]
+        self.cloth_of = np.concatenate(which) if which else np.zeros(0, int)
         self.cloth = np.concatenate(points) if points else np.zeros((0, 3))
 
     def turned(self):
@@ -302,33 +381,69 @@ class Placing:
         places = self.turned()
         high = float(np.abs(places[:, 1]).max())
         tube = self._tube(spot, normal, high)
-        wrap = Wrap(tube, spot, GAP, not free)
+        snap = 0.0 if free else 2.5 * SNAP if self.kept[3] else SNAP  # a skirt, pointed at one leg
+        wrap = Wrap(tube, spot, GAP, snap)
+        level = None if free or not tube.trunk else self._level(tube, wrap.up, places)
+        if level is not None:
+            wrap.up += level[0]
+            wrap.place += f", {level[1]}"
         extra = self._over(tube, wrap, places)
         if extra + self.away > 1e-4:
-            wrap = Wrap(tube, spot, GAP + extra + self.away, not free)
+            up, place = wrap.up, wrap.place
+            wrap = Wrap(tube, spot, GAP + extra + self.away, 0, wrap.to)
+            wrap.up, wrap.place = up, place
         self.wrap = wrap
         self.points = wrap(places)
         return self.points
 
+    def _level(self, tube, up, places):
+        """How far to lift the piece so that it is level with one that is placed already, or so that
+        its top lies above the shoulders: from below them its seams would pull through the body."""
+        if tube.axis[2] < 0.95:
+            return None
+        here = float(tube.middle[2]) + up
+        low, high = here + float(places[:, 1].min()), here + float(places[:, 1].max())
+        found = [(theirs - mine, f"level with {name}") for name, a, b in self.levels
+                 for theirs, mine in ((b, high), (a, low)) if abs(theirs - mine) < LEVEL]
+        if found:
+            return min(found, key=lambda f: abs(f[0]))
+        lift = self.body.shoulder + ABOVE - high
+        return (lift, "over the shoulders") if -LEVEL < lift < 2.5 * LEVEL else None
+
     def _tube(self, spot, normal, high):
+        whole = self._around(spot, high)
         """Finding the part of the body takes a tenth of a second: once will do while the
         mouse stays about there."""
         if self.kept is not None:
-            tube, was, reach = self.kept
+            tube, was, reach, around = self.kept
             d = spot - tube.middle
             p = np.array([d @ tube.x, d @ tube.y])
             near = float(np.linalg.norm(tube.ring - p, axis=1).min())
-            if reach == high and abs(float((spot - was) @ tube.axis)) < 0.03 and near < 0.05:
+            if reach == high and around == whole and abs(float((spot - was) @ tube.axis)) < 0.06 and near < 0.05:
                 return tube
-        tube = self.body.tube(spot, normal, min(high, 0.5 * self.body.tall))
-        self.kept = tube, spot, high
+        tube = self.body.tube(spot, normal, min(high, 0.5 * self.body.tall), whole)
+        self.kept = tube, spot, high, whole
         return tube
+
+    def _around(self, spot, high):
+        if self.whole is not None:
+            return self.whole
+        low, tall = self.body.low[2], self.body.tall
+        leg = abs(spot[0] - self.body.heart[0]) < 0.12 * tall and spot[2] < low + 0.52 * tall
+        return bool(leg and self.even and spot[2] + high > low + 0.52 * tall)
 
     def _over(self, tube, wrap, places):
         """How much further out it must be to clear the cloth beneath."""
         if not len(self.cloth):
             return 0.0
         d = self.cloth - tube.middle
+        if not tube.trunk:  # a sleeve goes over a sleeve, not over the shirt beside it
+            across = d - (d @ tube.axis)[:, None] * tube.axis
+            wide = 1.5 * np.linalg.norm(wrap.ring, axis=1).max()
+            d = d[np.isin(self.cloth_of, [k for k in np.unique(self.cloth_of)
+                                          if np.linalg.norm(across[self.cloth_of == k].mean(0)) < 0.4 * wide])]
+            if not len(d):
+                return 0.0
         v = d @ tube.axis - wrap.up
         near = d[np.abs(v) < np.abs(places[:, 1]).max()]
         if not len(near):
@@ -355,7 +470,7 @@ class Placing:
         placed = [self.pattern]
         flats = layout(g)
         for link in group(obj, self.pattern):
-            if link.b in placed or linalg.det(link.turn) > 0 or not self._waits(link.b):
+            if link.b in placed or link.turn[0, 0] * link.turn[1, 1] > link.turn[0, 1] * link.turn[1, 0] or not self._waits(link.b):
                 continue
             theirs = np.nonzero(g.owner == link.b)[0]
             vertices = g.place_of[theirs]

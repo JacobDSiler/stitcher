@@ -472,6 +472,7 @@ def register():
     add("stitcher.place_pattern", "A")
     add("stitcher.delete_pattern", "DEL")
     add("stitcher.pattern_settings", "F2")
+    add("stitcher.duplicate_pattern", "D", ctrl=True)
     for key, name in TOOL_KEYS.items():
         add(f"stitcher.{name}", key)
 

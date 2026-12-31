@@ -441,6 +441,8 @@ def _draw_chosen():
                 continue
             me = obj.data
             mine = [p for n, p in flat.selected if n == name]
+            if g is not None and not np.isin(g.tri_owner, mine).any():  # gone, after an undo
+                continue
             if g is None:  # a retopo
                 found = sides_view.triangles(obj, bpy.context.view_layer.depsgraph)
                 if found is None:

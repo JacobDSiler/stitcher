@@ -12,7 +12,7 @@ import bpy
 import numpy as np
 from bpy.props import EnumProperty
 
-from .. import detection, identity, matching, md_link, md_project, properties, stitching
+from .. import detection, flat, identity, matching, md_link, md_project, nearby, properties, stitching
 from ..drawing import SEAM_COLORS
 from ..reg import safe_register_classes, safe_unregister_classes
 from . import leave_edit_mode, target_meshes
@@ -156,6 +156,10 @@ def find_seams(context, obj, source="AUTO"):
                 note = f"The seams in {name} do not fit this mesh. "
         if source == "MD":
             return [], "MD", note
+    g = flat.sheet(context.scene).get(obj.name)
+    runs = nearby.find(context.scene, obj, g) if g is not None else []
+    if runs:  # pieces drawn here and put on the body
+        return runs, "NEAR", f"{len(runs)} seam{'s' * (len(runs) != 1)} found between pieces that face each other"
     runs = matching.find_touching_seams(obj, context.scene.stitcher.max_stitch_distance)
     return [(a, b) for a, b, _d in runs], "GEOMETRY", note + f"{len(runs)} seams found by touching edges"
 

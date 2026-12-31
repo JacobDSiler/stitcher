@@ -328,6 +328,10 @@ def stamp(obj, garment):
     _garments[obj.name] = (_key(obj), garment)
 
 
+def _still_there(garments):
+    selected.intersection_update({(n, p) for n, g in garments.items() for p in np.nonzero(g.used)[0].tolist()})
+
+
 def sheet(scene=None):
     """{object name: FlatGarment} for the garments on screen, laid side by side."""
     scene = scene or bpy.context.scene
@@ -352,6 +356,7 @@ def sheet(scene=None):
             g.offset, g.unit = known[name]
         changed = False
         _arranged["version"] += 1
+        _still_there(out)
     if changed:
         x, top = 0.0, 0.0
         for g in out.values():
@@ -367,7 +372,7 @@ def sheet(scene=None):
     if changed or len(_garments) > len(out):
         for name in [n for n in _garments if scene.objects.get(n) is None]:
             del _garments[name]
-        selected.intersection_update({(n, p) for n, g in out.items() for p in range(g.count)})
+        _still_there(out)
     return out
 
 
