@@ -6,7 +6,7 @@ import time
 import bpy
 import numpy as np
 
-from .. import drape, drawing, flat, reshape
+from .. import cut, drape, drawing, flat, reshape
 from ..drawing import pattern_window as sheet
 from ..picking import view_under_mouse
 from ..reg import safe_register_classes, safe_unregister_classes
@@ -28,8 +28,8 @@ def follow(context, name):
     if not context.scene.stitcher_sim.follow or bpy.app.background:
         return False
     obj = context.scene.objects.get(name)
-    if obj is None:
-        return False
+    if obj is None or "stitcher_drawn" in obj and "stitcher_simulated" not in obj:
+        return False  # still being put together: its pieces would fall
     context.view_layer.objects.active = obj
     try:
         return bpy.ops.stitcher.simulate("INVOKE_DEFAULT", settle=True) == {"RUNNING_MODAL"}
@@ -262,7 +262,7 @@ The garment follows. Shift picks several points, digits set an exact distance"""
                 if operator.poll():
                     operator("INVOKE_DEFAULT")
                 return {"FINISHED"}
-            if event.type in {"H", "S", "E", "D", "A"} and not event.shift:  # drawing, placing on the body
+            if event.type in {"H", "S", "E", "D", "K", "A"} and not event.shift:  # drawing, placing on the body
                 self._stop(context)
                 return {"FINISHED", "PASS_THROUGH"}
             if event.type in {"G", "R"}:  # arranging is another tool
@@ -369,14 +369,23 @@ The garment follows. Shift picks several points, digits set an exact distance"""
             return
         obj, pattern = context.scene.objects[g.name], outline.pattern
         places = [int(outline.runs[i][outline.points[i][k]]) for k in sorted(chosen) if k < len(outline.points[i])]
-        answers = set()
+        answers, refused = set(), ""
         for place in places:
             g = flat.sheet()[obj.name]
             outline = reshape.Outline(g, pattern, context.scene.stitcher)
             found = outline.find(place)
             if found:
-                answers.add(reshape.remove_point(
-                    context.scene, obj, g, outline, *found, context.scene.stitcher.match_pieces))
+                match = context.scene.stitcher.match_pieces
+                answer = reshape.remove_point(context.scene, obj, g, outline, *found, match)
+                if answer == "FOLD" and obj.name not in drape.running:  # too much for this mesh: a new one
+                    g = flat.sheet()[obj.name]
+                    outline = reshape.Outline(g, pattern, context.scene.stitcher)
+                    found = outline.find(place) or found
+                    try:
+                        answer = cut.straighten(context, obj, g, outline, *found, match)
+                    except ValueError as error:
+                        refused = str(error)
+                answers.add(answer)
         self.outlines.clear()
         self.chosen = self.hover = None
         if "SEWN" in answers:
@@ -384,7 +393,7 @@ The garment follows. Shift picks several points, digits set an exact distance"""
         elif "FEW" in answers:
             self.report({"WARNING"}, "A pattern needs at least three points")
         elif "FOLD" in answers:
-            self.report({"WARNING"}, "Without that point the pattern would fold over itself" + (
+            self.report({"WARNING"}, refused or "Without that point the pattern would fold over itself" + (
                 "" if obj.name not in drape.running else ". It may work once the simulation has come to rest"))
         if answers & {"GONE", "SEWN"}:
             bpy.ops.ed.undo_push(message="Delete Point")

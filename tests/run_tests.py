@@ -21,7 +21,7 @@ import stitcher  # noqa: E402
 
 stitcher.register()
 
-from stitcher import arrange, avatar, draft, detection, drape, drawing, flat, identity, outline, picking, properties, reshape, stitching, mirror  # noqa: E402
+from stitcher import arrange, avatar, cut, draft, detection, drape, drawing, flat, identity, outline, picking, properties, reshape, stitching, mirror  # noqa: E402
 from stitcher.operators import edit_sewing, magic_run, toggle_point  # noqa: E402
 
 
@@ -2083,6 +2083,84 @@ class Drawing(Case):
         self.assertGreater(co(obj)[:, 2].max(), 1.40)  # it hangs from the shoulders
         self.assertGreater(co(obj)[:, 2].min(), 0.75)
         self.assertEqual(bpy.ops.stitcher.one_click_sew(), {"FINISHED"})
+
+    def line(self, *points):
+        return cut.Path.of([draft.Node(np.array(p, float)) for p in points])
+
+    def test_cut_keeps_the_sewing(self):
+        obj = self.top()
+        back = [draft.Node(n.at + (0.6, 0), n.before, n.after) for n in self.half()]
+        draft.add_pattern(bpy.context, obj, draft.whole(back, 0.6), 0.012, "Back", 0.6)
+        g = self.sheet(obj)
+        outlines = [reshape.Outline(g, p, self.scene.stitcher) for p in (0, 1)]
+        uids, ids = identity.read_uids(obj), []
+        for p, line in enumerate(outlines):  # the right side of both
+            k = next(k for k in range(len(line.points[0])) if line.length(0, k) > 0.3
+                     and g.local[line.edge(0, k)][:, 0].min() > 0.1)
+            ids.append(properties.add_segment(self.scene.stitcher, obj, g.place_of[line.edge(0, k)].tolist(), uids).segment_id)
+        stitching.create_pair(self.scene, ids[:1], ids[1:], flips=[[False], [False]])
+        detection.rebuild_segments(self.scene)
+        before = self.sheet(obj)
+        c, area = before.centre[0], flat_area(before, 0)
+        where = before.on_sheet(np.nonzero(before.owner == 0)[0])
+        parts = cut.cut(bpy.context, obj, {0: self.line(c + (-0.5, 0), c + (0.5, 0))})
+        self.assertEqual(len(parts), 2)
+        g = self.sheet(obj)
+        self.assertAlmostEqual(sum(flat_area(g, p) for p in parts), area, 7)
+        self.assertEqual({(k.a, k.b) for k in mirror.links_of(obj)}, {(p, p) for p in (1, *parts)})
+        seam, new = self.scene.sew_pairs
+        self.assertEqual((len(seam.group_a), len(seam.group_b)), (2, 1))  # over both pieces now
+
+        def long(group):
+            return sum(properties.resolve_segment_ref(self.scene.stitcher, r.segment_id).total_length for r in group)
+
+        self.assertAlmostEqual(long(seam.group_a), long(seam.group_b), 3)
+        self.assertAlmostEqual(long(new.group_a), long(new.group_b), 5)
+        now = g.on_sheet(np.nonzero(np.isin(g.owner, parts))[0])
+        np.testing.assert_allclose((now.min(0), now.max(0)), (where.min(0), where.max(0)), atol=0.007)
+        select(obj)
+        self.assertEqual(bpy.ops.stitcher.one_click_sew(), {"FINISHED"})
+        self.assertTrue(all(p.is_sewn for p in self.scene.sew_pairs))
+
+    def test_cut_on_one_half_is_cut_on_the_other(self):
+        obj = self.top()
+        c = self.sheet(obj).centre[0]
+        parts = cut.cut(bpy.context, obj, {0: self.line(c + (0.1, -0.4), c + (0.12, 0), c + (0.14, 0.4))}, sew=False)
+        self.assertEqual(len(parts), 3)
+        self.assertEqual(len(self.scene.sew_pairs), 0)
+        links = {frozenset((k.a, k.b)) for k in mirror.links_of(obj)}
+        self.assertEqual(links, {frozenset(parts[:1]), frozenset(parts[1:])})
+
+    def test_cuts_that_make_no_sense(self):
+        obj = self.top()
+        c = self.sheet(obj).centre[0]
+        for points in (((-0.5, 0), (0, 0)), ((1, 0), (2, 0)), ((-0.1, 0), (0.1, 0.05))):
+            with self.assertRaises(mirror.Refused):
+                cut.cut(bpy.context, obj, {0: self.line(*(c + p for p in points))})
+        self.assertEqual(self.sheet(obj).used.sum(), 1)
+
+    def test_big_corner_goes(self):
+        obj = self.top()
+        g = self.sheet(obj)
+        line = reshape.Outline(g, 0, self.scene.stitcher)
+        k = int(np.argmin([np.linalg.norm(g.local[line.runs[0][q]] - (0.26, -0.3)) for q in line.points[0]]))
+        self.assertEqual(cut.straighten(bpy.context, obj, g, line, 0, k), "GONE")
+        now = self.sheet(obj)
+        self.assertLess(flat_area(now, 0), 0.7 * flat_area(g, 0))
+        self.assertEqual(len(reshape.Outline(now, 0, self.scene.stitcher).points[0]), 9)  # both halves
+        x = mirror.layout(now)[reshape.Outline(now, 0).runs[0]]
+        self.assertLess(reshape._off(mirror.links_of(obj)[0](x), x), 1e-4)
+
+    def test_cloth_reaches_almost_straight_outlines(self):
+        x = np.linspace(0, 1, 120)
+        bow = 1e-7 * np.sin(x * 90)
+        ring = np.concatenate([np.column_stack([x, bow]), np.column_stack([x, 0.5 + bow])[::-1]])
+        points, tris = draft.fill([ring], 0.01)
+        p = points[tris]
+        a, b = p[:, 1] - p[:, 0], p[:, 2] - p[:, 0]
+        size = a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0]
+        self.assertAlmostEqual(size.sum() / 2, draft.area(ring), 9)
+        self.assertGreater(size.min(), 1e-6)  # no slivers
 
     def test_parts_of_the_body(self):
         bpy.ops.stitcher.add_mannequin(figure="WOMAN")

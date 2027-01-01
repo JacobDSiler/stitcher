@@ -149,6 +149,7 @@ class Session:
     def rest(self, obj):
         """Note on what the garment came to rest, or that it had not yet."""
         obj[SETTLED] = self._support(self.points) if self.cloth.speed < 0.05 else [0.0]
+        obj["stitcher_simulated"] = True
 
     # -- in the thread ---------------------------------------------------
 

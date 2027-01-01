@@ -129,6 +129,9 @@ class STITCHER_SceneProps(bpy.types.PropertyGroup):
         name="Mesh Size", description="How fine the cloth of new patterns is, in mm. Smaller folds finer, and simulates slower",
         default=8.0, min=2.0, max=50.0, precision=1,
     )
+    cut_sew: BoolProperty(
+        name="Sew Cuts", description="Sew the two sides of a cut together, so the garment stays whole", default=True,
+    )
     draw_apart: BoolProperty(
         name="New Garment", description="The next pattern you draw starts a garment of its own",
         default=False, options={"SKIP_SAVE"},

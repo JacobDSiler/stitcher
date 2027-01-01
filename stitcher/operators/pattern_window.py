@@ -410,7 +410,7 @@ class STITCHER_PT_sheet(bpy.types.Panel):
 def _header(self, context):
     if context.mode == "OBJECT" and flat.is_window(context.area):
         row = self.layout.row(align=True)
-        for text, mode in (("Pen", "PEN"), ("Rectangle", "RECTANGLE"), ("Ellipse", "ELLIPSE"), ("Dart", "DART")):
+        for text, mode in (("Pen", "PEN"), ("Rectangle", "RECTANGLE"), ("Ellipse", "ELLIPSE"), ("Dart", "DART"), ("Cut", "CUT")):
             row.operator("stitcher.draw_pattern", text=text).mode = mode
         row.operator("stitcher.place_pattern", text="Place")
         row = self.layout.row(align=True)

@@ -6,7 +6,7 @@ import bpy
 import numpy as np
 from bpy.props import BoolProperty, EnumProperty, FloatProperty, StringProperty
 
-from .. import arrange, draft, drape, drawing, flat, mirror, reshape
+from .. import arrange, cut, draft, drape, drawing, flat, mirror, reshape
 from ..drawing import draft_view
 from ..drawing import pattern_window as sheet
 from ..picking import view_under_mouse
@@ -15,8 +15,9 @@ from .modal_tool import NUMBER_KEYS, TOOL_KEYS, ViewportTool
 from .pattern_window import STITCHER_OT_pattern_window, _choose, _under
 
 NEAR = 10.0  # pixels
-MODES = {"H": "PEN", "S": "RECTANGLE", "E": "ELLIPSE", "D": "DART"}
+MODES = {"H": "PEN", "S": "RECTANGLE", "E": "ELLIPSE", "D": "DART", "K": "CUT"}
 ANGLES = 15  # degrees, with Shift
+LINES = {"PEN", "CUT"}  # drawn point by point
 
 
 def _garment_for(context):
@@ -109,7 +110,8 @@ Type numbers for exact sizes in cm. Start inside a pattern to cut a hole. Then p
         name="Mode", options={"SKIP_SAVE"},
         items=[("PEN", "Pen", "Corners and curves"), ("RECTANGLE", "Rectangle", "Two corners"),
                ("ELLIPSE", "Ellipse", "Two corners of the box around it"),
-               ("DART", "Dart", "Take a wedge out of an edge, and sew it shut")])
+               ("DART", "Dart", "Take a wedge out of an edge, and sew it shut"),
+               ("CUT", "Cut", "Draw a line across pieces to cut them in two")])
 
     @classmethod
     def poll(cls, context):
@@ -165,6 +167,85 @@ Type numbers for exact sizes in cm. Start inside a pattern to cut a hole. Then p
                 out += [g.on_sheet(r[k]) * g.unit for r, k in zip(kept[1].runs, kept[1].points)]
         return np.concatenate(out) if out else np.zeros((0, 2))
 
+    def _on_edge(self, mouse, near):
+        """The nearest spot on the edge of a pattern, or the middle of that edge."""
+        best = None
+        for (name, p), (g, line) in self.outlines.items():
+            if flat.sheet().get(name) is not g:
+                continue
+            into, out = _ways(g, p)
+            (a, b, t), far = line.nearest(into(mouse[None])[0] - g.centre[p])
+            if far < near and (best is None or far < best[0]):
+                spot = g.local[a] + (g.local[b] - g.local[a]) * t
+                for i in range(len(line.runs)):
+                    for k in range(len(line.points[i])):
+                        edge = line.edge(i, k)
+                        if a in edge and b in edge:
+                            u, v, s = line.spot(i, k, 0.5)
+                            middle = g.local[u] + (g.local[v] - g.local[u]) * s
+                            if np.linalg.norm(middle - spot) < near:
+                                spot = middle
+                best = far, out((spot + g.centre[p])[None])[0]
+        return best[1] if best else None
+
+    # -- cutting ---------------------------------------------------------
+
+    def _across(self, nodes):
+        """What a line cuts: {(garment, pattern): (path, stretches on the sheet)}, the
+        images on linked halves and pieces, and whether it has come out again."""
+        out, images, through = {}, [], True
+        if len(nodes) < 2:
+            return out, images, False
+        path = cut.Path.of(nodes)
+        low, high = path.points.min(0), path.points.max(0)
+        for g in flat.sheet().values():
+            half = np.linalg.norm(g.high - g.low, axis=1) / 2
+            at = g.matrices()[1] * g.unit
+            near = ((at + half[:, None] > low) & (at - half[:, None] < high)).all(1)
+            for p in np.nonzero(g.used & near)[0].tolist():
+                if p in g.hidden:
+                    continue
+                kept = self.outlines.get((g.name, p))
+                if kept is None or kept[0] is not g:
+                    self.outlines[(g.name, p)] = kept = g, reshape.Outline(g, p)
+                into, back = _ways(g, p)
+                mine = path.moved(into)
+                found = cut.preview(g, p, mine, kept[1])
+                end = mine.points[-1]
+                _spot, far = kept[1].nearest(end - g.centre[p])
+                if not found:
+                    continue
+                if far > cut.NEAR and draft.inside(end[None], [mirror.layout(g)[r] for r in kept[1].runs])[0]:
+                    through = False
+                out[(g.name, p)] = mine, [back(line) for line in found]
+                for link in mirror.group(bpy.context.scene.objects[g.name], p):
+                    _in, there = _ways(g, link.b)
+                    images += [there(link(line)) for line in found]
+        return out, images, bool(out) and through
+
+    def _cut(self, context):
+        scene, done, said = context.scene, [], []
+        lines = {}
+        for (name, p), (path, _shown) in self._across(self.nodes)[0].items():
+            lines.setdefault(name, {})[p] = path
+        for name, mine in lines.items():
+            try:
+                done += [(name, p) for p in cut.cut(context, scene.objects[name], mine, scene.stitcher.cut_sew,
+                                                    scene.stitcher.match_pieces)]
+            except ValueError as error:
+                said.append(str(error))
+        self.outlines.clear()
+        self._reset()
+        if done:
+            flat.selected.clear()
+            flat.selected.update(done)
+            flat.touch()
+            drawing.tag_dirty()
+            bpy.ops.ed.undo_push(message="Cut Pattern")
+            self.report({"INFO"}, f"Cut into {len(done)} pieces" + (
+                ", sewn together along the cut" if scene.stitcher.cut_sew else ""))
+        self.note = said[0] if said else "" if done else "Draw the line right across a piece, from edge to edge"
+
     def _snap(self, view, event):
         """Where a click would go: near points, level with others, or at set angles."""
         mouse, pixel = self._metres(view), self._pixel(view)
@@ -185,7 +266,11 @@ Type numbers for exact sizes in cm. Start inside a pattern to cut a hole. Then p
             far = np.linalg.norm(corners - mouse, axis=1)
             if far.min() < near:
                 return corners[int(far.argmin())].copy()
-        if self.nodes and event.shift and self.mode == "PEN":
+        if self.mode == "CUT" and not event.alt and not (self.nodes and event.shift):
+            found = self._on_edge(mouse, near)
+            if found is not None:
+                return found
+        if self.nodes and event.shift and self.mode in LINES:
             d = mouse - self.nodes[-1].at
             step = math.radians(ANGLES)
             turn = round(math.atan2(d[1], d[0]) / step) * step
@@ -216,9 +301,9 @@ Type numbers for exact sizes in cm. Start inside a pattern to cut a hole. Then p
         one, two = values
         if one is None and two is None or not self.nodes:
             return at
-        start = self.nodes[-1 if self.mode == "PEN" else 0].at
+        start = self.nodes[-1 if self.mode in LINES else 0].at
         d = at - start
-        if self.mode == "PEN":
+        if self.mode in LINES:
             long = one / 100 if one is not None else float(np.linalg.norm(d))
             turn = math.radians(two) if two is not None else math.atan2(d[1], d[0])
             self.closing = False
@@ -317,7 +402,20 @@ Type numbers for exact sizes in cm. Start inside a pattern to cut a hole. Then p
                 label = f"{width * 100:.1f} cm wide  |  {depth * 100:.1f} cm deep"
         else:
             nodes = self._shape(self.at)
-            if self.mode == "PEN":
+            if self.mode == "CUT":
+                parts, images, _through = self._across(nodes)
+                show["faint"] = [draft.stretch(a, b) for a, b in zip(nodes, nodes[1:])]
+                show["images"] = images
+                show["lines"] = [line for _path, found in parts.values() for line in found]
+                show["nodes"] = [n.at for n in self.nodes]
+                show["handles"] = [np.stack([n.at + n.before, n.at + n.after]) for n in self.nodes if n.round]
+                if self.at is not None and self.nodes and self.press is None:
+                    d = self.at - self.nodes[-1].at
+                    label = f"{np.linalg.norm(d) * 100:.1f} cm   {math.degrees(math.atan2(d[1], d[0])) % 360:.0f}°"
+                    if parts:
+                        label += f"   cuts {len(parts)}" if len(parts) > 1 else "   cuts " + next(
+                            flat.sheet()[name].names[p] for name, p in parts)
+            elif self.mode == "PEN":
                 pairs = list(zip(nodes, nodes[1:]))
                 show["lines"] = [draft.stretch(a, b) for a, b in pairs]
                 if self.closing and not self.fold and len(self.nodes) > 1:
@@ -353,8 +451,8 @@ Type numbers for exact sizes in cm. Start inside a pattern to cut a hole. Then p
             if self.at is not None:
                 show["cursor"] = self.at
         if any(self.typed):
-            names = {"PEN": ("Length", "Angle"), "DART": ("Width", "Depth")}.get(self.mode, ("Width", "Height"))
-            unit = "°" if self.mode == "PEN" else "cm"
+            names = {"PEN": ("Length", "Angle"), "CUT": ("Length", "Angle"), "DART": ("Width", "Depth")}.get(self.mode, ("Width", "Height"))
+            unit = "°" if self.mode in LINES else "cm"
             label = "   ".join(
                 f"{name}: {text or '_'}{'|' if k == self.field else ''} {'cm' if k == 0 else unit}"
                 for k, (name, text) in enumerate(zip(names, self.typed)) if text or k == self.field)
@@ -374,6 +472,9 @@ Type numbers for exact sizes in cm. Start inside a pattern to cut a hole. Then p
     def _hint(self, context):
         if self.mode == "DART":
             text = "Click an edge, then where the dart ends   |   Digits: Width, Tab: Depth, in cm"
+        elif self.mode == "CUT":
+            text = "Click on one side of a piece" if not self.nodes else \
+                "Click beyond the other side to cut   |   Inside: a corner, drag: a curve   |   Shift: Straight"
         elif self.mode == "PEN":
             if not self.nodes:
                 text = "Click for a corner, drag for a curve   |   F: " + (
@@ -451,7 +552,7 @@ Type numbers for exact sizes in cm. Start inside a pattern to cut a hole. Then p
     def _move(self, event, view):
         if self.mode == "DART":
             return
-        if self.press is not None and self.mode == "PEN":
+        if self.press is not None and self.mode in LINES:
             pull = self._metres(view) - self.press[1]
             node = self.nodes[self.press[0]]
             if np.linalg.norm(pull) > 5 * self._pixel(view):
@@ -478,8 +579,8 @@ Type numbers for exact sizes in cm. Start inside a pattern to cut a hole. Then p
         self._move(event, view)
         if not self.nodes:
             under = _under(view)
-            self.host = under if under and not self.fold else None
-        if self.mode == "PEN":
+            self.host = under if under and not self.fold and self.mode != "CUT" else None
+        if self.mode in LINES:
             if self.closing and not self.fold:
                 self.press = 0, self.nodes[0].at.copy(), True  # dragging bends the first point
                 return
@@ -499,7 +600,10 @@ Type numbers for exact sizes in cm. Start inside a pattern to cut a hole. Then p
             return
         _k, start, last = self.press
         self.press = None
-        if self.mode == "PEN":
+        if self.mode == "CUT":
+            if len(self.nodes) > 1 and self._across(self.nodes)[2]:
+                self._cut(context)
+        elif self.mode == "PEN":
             if last:
                 self._make(context, self._finished())
         elif np.abs(np.array(view.mouse) - start).max() > 6:  # dragged from corner to corner
@@ -595,7 +699,7 @@ Type numbers for exact sizes in cm. Start inside a pattern to cut a hole. Then p
             return {"PASS_THROUGH"}
         if kind in NUMBER_KEYS and (self.nodes or self.mode == "DART"):
             self.typed[self.field] += NUMBER_KEYS[kind]
-        elif kind in {"MINUS", "NUMPAD_MINUS"} and self.nodes and self.mode == "PEN" and self.field == 1:
+        elif kind in {"MINUS", "NUMPAD_MINUS"} and self.nodes and self.mode in LINES and self.field == 1:
             self.typed[1] = self.typed[1][1:] if self.typed[1].startswith("-") else "-" + self.typed[1]
         elif kind == "TAB" and (self.nodes or self.mode == "DART"):
             self.field = 1 - self.field
@@ -606,7 +710,12 @@ Type numbers for exact sizes in cm. Start inside a pattern to cut a hole. Then p
         elif kind in {"RET", "NUMPAD_ENTER"}:
             if self.nodes and any(self.typed) and self.at is not None:
                 self.at = self._exact(self.at)
-                if self.mode == "PEN":
+                if self.mode == "CUT":
+                    self.nodes.append(draft.Node(self.at.copy()))
+                    self.typed, self.field = ["", ""], 0
+                    if self._across(self.nodes)[2]:
+                        self._cut(context)
+                elif self.mode == "PEN":
                     self.nodes.append(draft.Node(self.at.copy()))
                     self.typed, self.field = ["", ""], 0
                     if self.fold and abs(self.at[0] - self.nodes[0].at[0]) < 1e-6:
@@ -615,6 +724,8 @@ Type numbers for exact sizes in cm. Start inside a pattern to cut a hole. Then p
                     self._make(context, self._shape(self.at))
             elif self.mode == "DART" and self.press is not None:
                 self._cut_dart(context, view)
+            elif self.mode == "CUT" and self.nodes:
+                self._cut(context)
             elif self.nodes and self.mode == "PEN":
                 if self.fold and abs(self.nodes[-1].at[0] - self.nodes[0].at[0]) > 1e-9:  # straight to the fold
                     self.nodes.append(draft.Node(np.array([self.nodes[0].at[0], self.nodes[-1].at[1]])))
@@ -667,6 +778,14 @@ Type numbers for exact sizes in cm. Start inside a pattern to cut a hole. Then p
 
     def cancel(self, context):
         self._stop(context)
+
+
+def _ways(g, p):
+    """From metres on the sheet to those of a pattern, and back."""
+    turn, shift = g.matrices()
+    turn, shift, centre, unit = turn[p], shift[p], g.centre[p], g.unit
+    return (lambda v: (np.asarray(v) / unit - shift) @ turn * unit ** 2 + centre,
+            lambda v: ((np.asarray(v) - centre) @ turn.T + shift) * unit)
 
 
 def linalg_solve(a, b):
@@ -908,6 +1027,9 @@ def draw_buttons(layout, context):
     row = col.row(align=True)
     row.operator("stitcher.draw_pattern", text="Rectangle (S)", icon="MESH_PLANE").mode = "RECTANGLE"
     row.operator("stitcher.draw_pattern", text="Ellipse (E)", icon="MESH_CIRCLE").mode = "ELLIPSE"
+    row = col.row(align=True)
+    row.operator("stitcher.draw_pattern", text="Cut (K)", icon="MOD_EDGESPLIT").mode = "CUT"
+    row.prop(props, "cut_sew", toggle=True)
     col.operator("stitcher.place_pattern", text="Place on Body (A)", icon="OUTLINER_OB_ARMATURE")
     row = layout.row(align=True)
     row.prop(props, "draw_mesh")
@@ -919,6 +1041,7 @@ def draw_menu(layout, context):
     layout.operator_context = "INVOKE_DEFAULT"
     if flat.selected:
         layout.operator("stitcher.place_pattern", icon="OUTLINER_OB_ARMATURE")
+        layout.operator("stitcher.draw_pattern", text="Cut", icon="MOD_EDGESPLIT").mode = "CUT"
         layout.operator("stitcher.duplicate_pattern", icon="DUPLICATE")
         layout.operator("stitcher.pattern_settings", icon="GREASEPENCIL")
         layout.operator("stitcher.delete_pattern", icon="X")

@@ -73,7 +73,11 @@ A lapel or collar facing is *meant* to be sewn on turned over. That is why its r
 - **Auto Sew** then joins the side seams, shoulders and sleeve seams that face each other. Curves such as armholes, and
   anything it leaves out, are sewn by hand with Segment Sewing.
 
-Not there yet: inner lines for pockets and pleats, cutting a pattern in two, and drawing on the body itself.
+- **Cut (K)**: click on one side of a piece, then beyond the other side. Clicks inside make corners, drags make curves,
+  and one line can cut several pieces, those from MD too. Linked halves are cut along. The cut is sewn (**Sew Cuts**),
+  and seams that run over it stay sewn on both new pieces.
+
+Not there yet: inner lines for pockets and pleats, and drawing on the body itself.
 
 ## Changing the shape of a pattern
 
@@ -99,8 +103,7 @@ Right-click in the 2D window.
   mirror. **Remove Mirror Link** ends it.
 - What cannot be mirrored is refused with the reason, and nothing is changed.
 
-A pattern can't be cut in two or drawn from scratch there yet, and a corner whose removal would change most of
-the pattern is refused.
+Taking away a big corner gives the pattern a new mesh, unless it is being simulated at that moment.
 
 ## Simulation
 

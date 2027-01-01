@@ -70,6 +70,11 @@ def _draw_sheet():
     ink = BAD if show["bad"] else INK
     for line in show["faint"]:
         _lines(_pairs(line), (*ink[:3], 0.35), 1.5)
+    for line in show.get("images", ()):  # what changes along, on linked pieces
+        _lines(_pairs(line), (0.05, 0.05, 0.06, 0.45), 3.5)
+        _lines(_pairs(line), (*ink[:3], 0.6), 1.5)
+    for line in show["lines"]:
+        _lines(_pairs(line), (0.05, 0.05, 0.06, 0.55), 5.0)  # seen on light cloth too
     for line in show["lines"]:
         _lines(_pairs(line), ink, 2.5)
     for line in show["handles"]:

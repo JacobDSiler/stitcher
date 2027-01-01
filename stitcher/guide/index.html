@@ -161,6 +161,9 @@ kbd{font:700 15px/1 Outfit,sans-serif;border:1.5px solid var(--soft);border-radi
 <li><b>Simulate</b>. From here it is like any other garment: retopo, finish, bake, export.</li></ol>
 <h3>Exact sizes</h3><p>Type while you draw: a number is the length, <kbd>Tab</kbd> goes on to the angle, <kbd>Enter</kbd> sets the point. For a rectangle or an ellipse it is width, <kbd>Tab</kbd>, height. All in cm. <kbd>Shift</kbd> keeps to steps of 15 degrees, <kbd>Ctrl</kbd> to whole centimetres.</p>
 <h3>Holes and darts</h3><p>Start a shape <b>inside a pattern</b> and it becomes a hole. For a dart press <kbd>D</kbd>, click the edge, then click where it ends. Type its width, <kbd>Tab</kbd>, its depth. Its two sides are sewn at once.</p>
+<h3>Cut pieces in two</h3><figure><img class="shot" src="img/cut.png" alt="A curved cut drawn across the lower front, and the result: three pieces, sewn together"><figcaption style="max-width:none">One curve drawn on the right. The linked left half is cut along with it, and every cut is sewn.</figcaption></figure>
+<p>Press <kbd>K</kbd>, click on one side of a piece and then <b>beyond the other side</b>. Click inside for a corner, drag for a curve. The bright part of the line shows what will be cut, and one line can cut several pieces. It also works on garments from MD.</p>
+<p>The cut is sewn together, and side seams stay sewn across it, so the garment keeps hanging as it did. Turn off <b>Sew Cuts</b> for an opening, such as a front closure. Seams that were already joined with Sew Garment can’t be cut: undo that first.</p>
 <h3>While placing</h3><p><kbd>R</kbd> turns the piece, <kbd>Tab</kbd> changes between the whole body and one arm or leg, <kbd>+</kbd> and <kbd>-</kbd> move it off or closer, <kbd>Alt</kbd> stops it from centring itself. A mirrored sleeve goes to the other arm by itself.</p>
 <p>Not possible yet: inner lines for pockets and pleats, and drawing on the body itself.</p></div></section>
 
@@ -171,7 +174,7 @@ kbd{font:700 15px/1 Outfit,sans-serif;border:1.5px solid var(--soft);border-radi
 <h3>Half a pattern: Unfold</h3><p>Right-click a <b>straight edge</b> in the 2D window and choose <b>Unfold at This Edge</b>. The half becomes a whole, and its sewing is mirrored too. If a sewing has nothing to go to yet, unfold the piece it is sewn to as well.</p>
 <h3>Symmetrize</h3><p>Right-click a pattern and choose <b>Symmetrize</b>. A piece worn across the middle gets two equal halves, and <b>the half you clicked stays</b>. For a sleeve or a front, the one on the other side is made to match, or made anew if there is none.</p>
 <p>Both stay <b>linked</b>: a dashed blue line marks the mirror, and from then on a change on one side happens on the other. <b>Remove Mirror Link</b> ends that. If something can’t be mirrored, a message says why and nothing changes.</p>
-<p>Not possible yet: cutting a pattern in two.</p></div>
+</div>
 <figure><img class="shot" src="img/sewing.png" alt="The Sewing panel"><figcaption>The Sewing panel shows while the original garment is selected.</figcaption></figure></div></section>
 
 <section id="sim" class="band"><div class="in"><h2>Simulation</h2>
@@ -201,9 +204,9 @@ kbd{font:700 15px/1 Outfit,sans-serif;border:1.5px solid var(--soft);border-radi
 <tr><td>It takes long</td><td>Progress is at the top of the tab, with an X to stop. 1K textures and Even density are quickest. A GPU enabled in Preferences &gt; System speeds up the bake.</td></tr></tbody></table></div></section>
 
 <section id="keys" class="band tint"><div class="in"><h2>Keys in the 2D Pattern Window</h2>
-<table class="stack"><tbody><tr><td><kbd>Click</kbd></td><td>Pick a pattern; Shift adds more</td></tr><tr><td><kbd>Right-click</kbd></td><td>Unfold, symmetrize, flip, edit and reset</td></tr><tr><td><kbd>G</kbd> <kbd>R</kbd></td><td>Move, turn (Ctrl for 15 degree steps)</td></tr><tr><td><kbd>H</kbd> <kbd>S</kbd> <kbd>E</kbd> <kbd>D</kbd></td><td>Draw: pen, rectangle, ellipse, dart</td></tr><tr><td><kbd>A</kbd></td><td>Place on Body</td></tr><tr><td><kbd>Ctrl D</kbd> <kbd>F2</kbd> <kbd>Del</kbd></td><td>Duplicate, name and mesh size, delete</td></tr><tr><td><kbd>Z</kbd> <kbd>C</kbd> <kbd>X</kbd></td><td>Edit Pattern, Curve, Add Point</td></tr><tr><td><kbd>B</kbd> <kbd>N</kbd> <kbd>M</kbd></td><td>Edit, Segment and Free Sewing</td></tr><tr><td><kbd>Home</kbd></td><td>Show everything</td></tr></tbody></table></div></section>
+<table class="stack"><tbody><tr><td><kbd>Click</kbd></td><td>Pick a pattern; Shift adds more</td></tr><tr><td><kbd>Right-click</kbd></td><td>Unfold, symmetrize, flip, edit and reset</td></tr><tr><td><kbd>G</kbd> <kbd>R</kbd></td><td>Move, turn (Ctrl for 15 degree steps)</td></tr><tr><td><kbd>H</kbd> <kbd>S</kbd> <kbd>E</kbd> <kbd>D</kbd></td><td>Draw: pen, rectangle, ellipse, dart</td></tr><tr><td><kbd>K</kbd></td><td>Cut across pieces</td></tr><tr><td><kbd>A</kbd></td><td>Place on Body</td></tr><tr><td><kbd>Ctrl D</kbd> <kbd>F2</kbd> <kbd>Del</kbd></td><td>Duplicate, name and mesh size, delete</td></tr><tr><td><kbd>Z</kbd> <kbd>C</kbd> <kbd>X</kbd></td><td>Edit Pattern, Curve, Add Point</td></tr><tr><td><kbd>B</kbd> <kbd>N</kbd> <kbd>M</kbd></td><td>Edit, Segment and Free Sewing</td></tr><tr><td><kbd>Home</kbd></td><td>Show everything</td></tr></tbody></table></div></section>
 </main>
-<footer class="band" style="background:var(--denim);color:#dfe5fb"><div class="in"><p style="margin:0">Guide for Stitcher 2.24. Stitcher is not affiliated with or endorsed by CLO Virtual Fashion.</p></div></footer>
+<footer class="band" style="background:var(--denim);color:#dfe5fb"><div class="in"><p style="margin:0">Guide for Stitcher 2.25. Stitcher is not affiliated with or endorsed by CLO Virtual Fashion.</p></div></footer>
 <script>{
 const box=document.getElementById('find'),parts=[...document.querySelectorAll('main section')],none=document.getElementById('none');
 box.addEventListener('input',()=>{const words=box.value.toLowerCase().split(/\s+/).filter(Boolean);let seen=0;

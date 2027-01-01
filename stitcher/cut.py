@@ -344,14 +344,15 @@ def _names(obj, g, pattern, numbers, made):
     """File the new pieces under the garment, as the first one is."""
     names = list(obj.get("md_pattern_names", []))
     names += [g.names[k] for k in range(len(names), g.count)]
-    base = re.sub(r" \d+$", "", g.names[pattern]) if re.search(r"\D \d+$", g.names[pattern]) \
-        and not g.names[pattern].startswith("Piece ") else g.names[pattern]
+    name = g.names[pattern]
+    plain = name.startswith("Piece ")
+    base = name if plain else re.sub(r"(?<=\D) \d+$", "", name)
     for i, number in enumerate(numbers[1:], 1):
-        k = 2
-        while f"{base} {k}" in names:
+        k = number + 1 if plain else 2
+        while (new := f"Piece {k}" if plain else f"{base} {k}") in names:
             k += 1
-        draft._listed(obj, g, number, f"{base} {k}", np.array([made[i][0].min()]))
-        names.append(f"{base} {k}")
+        draft._listed(obj, g, number, new, np.array([made[i][0].min()]))
+        names.append(new)
     for key in ("md_flipped_patterns", "stitcher_placed"):
         if pattern in list(obj.get(key, [])):
             obj[key] = [*obj[key], *numbers[1:]]
@@ -427,8 +428,8 @@ def _resew(scene, obj, plan, vertex, runs):
 
 def straighten(context, obj, garment, outline, i, k, match=True):
     """Lay the border straight past a point, however much cloth that takes away or adds:
-    the pattern gets a new mesh. Linked pieces change along."""
-    scene = context.scene
+    the pattern gets a new mesh. Linked pieces change along. Answers as ``remove_point``."""
+    scene, sewn = context.scene, False
     here = garment.local[outline.runs[i][outline.points[i][k]]]
     spots = {outline.pattern: [here]}
     for p, turn, shift in reshape.twins_of(obj, garment, outline.pattern, outline, match):
@@ -436,32 +437,54 @@ def straighten(context, obj, garment, outline, i, k, match=True):
     for p, points in spots.items():
         spots[p] = [x + garment.centre[p] for x in points]
     for p, points in spots.items():
-        for n, point in enumerate(points):
-            g = flat.sheet(scene)[obj.name]
-            line, flats = reshape.Outline(g, p, scene.stitcher), layout(g)
+        g = flat.sheet(scene)[obj.name]
+        line, flats = reshape.Outline(g, p, scene.stitcher), layout(g)
+        chosen = {}  # border -> its points to go; halves of a piece go at once, and stay alike
+        for point in points:
             far = [(float(np.linalg.norm(flats[r[q]] - point, axis=1).min()), m,
                     int(np.linalg.norm(flats[r[q]] - point, axis=1).argmin()))
                    for m, (r, q) in enumerate(zip(line.runs, line.points))]
-            if not far or min(far)[0] > 0.004:
-                continue  # its own image, or not there
-            _far, m, q = min(far)
-            _straight(context, obj, g, line, m, q)
+            if far and min(far)[0] < 0.004:
+                chosen.setdefault(min(far)[1], set()).add(min(far)[2])
+        if chosen:
+            sewn |= _straight(context, obj, g, line, chosen)
+    return "SEWN" if sewn else "GONE"
 
 
-def _straight(context, obj, g, line, i, k):
-    flats, run, pts = layout(g), line.runs[i], line.points[i]
-    if len(pts) <= 3:
-        raise Refused("A pattern needs at least three points")
-    a, b = pts[k - 1], pts[(k + 1) % len(pts)]
-    at = np.arange(a, b + 1 if b > a else b + len(run) + 1) % len(run)
-    old = flats[run[at]]
-    arc = np.concatenate([[0], np.cumsum(np.linalg.norm(np.diff(old, axis=0), axis=1))])
-    new = old[0] + (old[-1] - old[0]) * (arc / max(arc[-1], 1e-12))[:, None]
-    moved = {int(run[j]): p for j, p in zip(at[1:-1], new[1:-1])}
+def _straight(context, obj, g, line, chosen):
+    flats, moved, near = layout(g), {}, []
+    for i, those in chosen.items():
+        run, pts = line.runs[i], line.points[i]
+        n = len(pts)
+        if n - len(those) < 2:
+            raise Refused("A pattern needs at least three points")
+        for k in range(n):  # from every point that stays to the next that does
+            if k in those or (k + 1) % n not in those:
+                continue
+            m = k + 1
+            while m % n in those:
+                m += 1
+            a, b = pts[k], pts[m % n]
+            at = np.arange(a, b + 1 if b > a else b + len(run) + 1) % len(run)
+            old = flats[run[at]]
+            arc = np.concatenate([[0], np.cumsum(np.linalg.norm(np.diff(old, axis=0), axis=1))])
+            new = old[0] + (old[-1] - old[0]) * (arc / max(arc[-1], 1e-12))[:, None]
+            moved.update({int(run[j]): p for j, p in zip(at[1:-1], new[1:-1])})
+            for q in range(k + 1, m):
+                spot = flats[run[pts[q % n]]]
+                near += [int(run[j]) for j, p in zip(at[1:-1], old[1:-1]) if np.linalg.norm(p - spot) < 0.02]
     rings = rings_of(g, line)
     shape = [np.array([moved.get(int(x), flats[x]) for x in r]) for r in rings]
     if draft.crosses(shape[0]) or any(not draft.inside(s, [shape[0]]).all() for s in shape[1:]) \
             or abs(draft.area(shape[0])) < 1e-4:
         raise Refused("Without that point the edges would cross")
-    draft.rework(context, obj, g, line.pattern, [rings], [line.pattern], moved=moved)
+    made, = draft.rework(context, obj, g, line.pattern, [rings], [line.pattern], moved=moved)
+    index = {int(p): int(v) for ring, got in zip(rings, made) for p, v in zip(ring, got)}
     draft._known(context, obj, [])
+    sewn = reshape._sewn_ends(context.scene, obj.name)
+    gone = [index[p] for p in near if index[p] not in sewn]
+    reshape._change_seam_points(context.scene, obj, gone, False)
+    now = flat.sheet(context.scene)[obj.name]
+    reshape._mark(obj, now, np.nonzero(np.isin(now.place_of, gone) & (now.owner == line.pattern))[0], -1)
+    detection.rebuild_segments(context.scene)
+    return len(gone) < len(near)

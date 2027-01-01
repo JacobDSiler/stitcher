@@ -209,7 +209,8 @@ def fill(loops, spacing, fixed=None, creases=()):
 
 def _within(points, tris, border, loops):
     """The triangles inside outlines. Along an almost straight outline lie hair-thin ones,
-    whose own place says nothing, but the inside is one stretch of cloth. The thin ones are then shared out with their neighbours."""
+    whose own place says nothing, but the inside is one stretch of cloth. The thin ones are
+    then shared out with their neighbours."""
     from .operators.retopo_prep import weld_ids
 
     n = len(points)
