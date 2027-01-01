@@ -204,8 +204,61 @@ def fill(loops, spacing, fixed=None, creases=()):
     a, b = p[:, 1] - p[:, 0], p[:, 2] - p[:, 0]
     signed = a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0]
     tris = np.where(signed[:, None] < 0, tris[:, [0, 2, 1]], tris)
-    keep = (np.abs(signed) > 1e-12) & inside(p.mean(1), loops)
-    return points, tris[keep]
+    return points, _within(points, tris, np.concatenate(edges[:len(loops)]), loops)
+
+
+def _within(points, tris, border, loops):
+    """The triangles inside outlines. Along an almost straight outline lie hair-thin ones,
+    whose own place says nothing, but the inside is one stretch of cloth. The thin ones are then shared out with their neighbours."""
+    from .operators.retopo_prep import weld_ids
+
+    n = len(points)
+    e = np.sort(np.concatenate([tris[:, :2], tris[:, 1:], tris[:, ::2]]), 1)
+    key = e[:, 0] * n + e[:, 1]
+    walls = np.sort(border, 1)
+    walls = walls[:, 0] * n + walls[:, 1]
+    whose = np.tile(np.arange(len(tris)), 3)
+    order = np.argsort(key, kind="stable")
+    same = key[order][1:] == key[order][:-1]
+    free = ~np.isin(key[order][1:], walls)
+    a, b = whose[order][1:][same & free], whose[order][:-1][same & free]
+    part = weld_ids(len(tris), [(a, b)])
+    p = points[tris]
+    size = np.abs((p[:, 1] - p[:, 0])[:, 0] * (p[:, 2] - p[:, 0])[:, 1] - (p[:, 1] - p[:, 0])[:, 1] * (p[:, 2] - p[:, 0])[:, 0])
+    within = np.bincount(part, size * inside(p.mean(1), loops))
+    tris = tris[part == int(within.argmax())]  # the inside hangs together, holes or not
+    e = np.sort(np.concatenate([tris[:, :2], tris[:, 1:], tris[:, ::2]]), 1)
+    key, times = np.unique(e[:, 0] * n + e[:, 1], return_counts=True)
+    if not np.array_equal(key[times == 1], np.unique(walls)):
+        raise Refused("The cloth can't be laid out to this edge. Try another Mesh Size")
+    p = points
+
+    def high(t):
+        a, b, c = (p[k] for k in t)
+        long = max(np.linalg.norm(b - a), np.linalg.norm(c - b), np.linalg.norm(a - c))
+        return float((b - a)[0] * (c - a)[1] - (b - a)[1] * (c - a)[0]) / max(long * long, 1e-18)
+
+    kept = tris.tolist()
+    sides = points[tris]
+    long = np.max([((sides[:, k] - sides[:, k - 1]) ** 2).sum(1) for k in range(3)], 0)
+    a, b = sides[:, 1] - sides[:, 0], sides[:, 2] - sides[:, 0]
+    thin = np.abs(a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0]) < 0.005 * long
+    for t in [kept[k] for k in np.nonzero(thin)[0]]:
+        if t not in kept:
+            continue
+        k = max(range(3), key=lambda k: np.linalg.norm(p[t[(k + 1) % 3]] - p[t[k]]))
+        a, c, b = t[k], t[(k + 1) % 3], t[(k + 2) % 3]
+        other = next((u for u in kept if u is not t and a in u and c in u), None)
+        if other is None:
+            continue
+        x = next(v for v in other if v not in (a, c))
+        new = [[a, x, b], [x, c, b]]
+        new = [n if high(n) > 0 else [n[0], n[2], n[1]] for n in new]
+        if min(high(n) for n in new) > abs(high(t)):
+            kept.remove(t)
+            kept.remove(other)
+            kept += new
+    return np.array(kept)
 
 
 # -- cloth in the scene ------------------------------------------------------
