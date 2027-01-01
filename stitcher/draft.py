@@ -235,10 +235,11 @@ def new_garment(context):
     return obj
 
 
-def _weave(obj, garment, number, points, world, tris, reuse=None, faces=None, like=None):
+def _weave(obj, garment, number, points, world, tris, reuse=None, faces=None, like=None, moved=()):
     """Write one pattern to the mesh: ``points`` flat, ``world`` in the object's space.
     ``reuse`` has {point: mesh vertex} for what is there already, and ``faces`` the ones it
-    takes the place of. Returns the mesh vertex of every point."""
+    takes the place of; those ``moved`` go to their new place. ``number`` can be one for every
+    triangle. Returns the mesh vertex of every point."""
     me = obj.data
     if me.users > 1:
         me = obj.data = me.copy()
@@ -255,9 +256,10 @@ def _weave(obj, garment, number, points, world, tris, reuse=None, faces=None, li
         slot = first.material_index
         if "md_garment" in names:
             group = me.attributes["md_garment"].data[first.index].value
+    numbers = np.broadcast_to(number, len(tris)).tolist()
     printed = None  # the print lies on this pattern as it did
     if faces is not None and "Fabric" in me.uv_layers:
-        mine = np.nonzero(garment.owner[garment.corners] == number)[0]
+        mine = np.nonzero(garment.owner[garment.corners] == numbers[0])[0]
         fabric = reshape._uv(me, "Fabric")[mine]
         flats = layout(garment)[garment.corners[mine]]
         printed = linalg.lstsq(np.column_stack([flats, np.ones(len(flats))]), fabric, rcond=None)[0]
@@ -282,7 +284,12 @@ def _weave(obj, garment, number, points, world, tris, reuse=None, faces=None, li
         known = {k: bm.verts[v] for k, v in reuse.items()}  # before new ones are made
     for k, (p, w) in enumerate(zip(points, world)):
         if k in known:
-            verts.append(known[k])
+            v = known[k]
+            if k in moved:
+                v.co = w
+                if sheet is not None:
+                    v[sheet] = (p[0], p[1], 0)
+            verts.append(v)
             continue
         v = bm.verts.new(w)
         if weld is not None:
@@ -292,11 +299,11 @@ def _weave(obj, garment, number, points, world, tris, reuse=None, faces=None, li
         verts.append(v)
     places = points / scale
     prints = points if printed is None else np.column_stack([points, np.ones(len(points))]) @ printed
-    for t in tris.tolist():
+    for t, mine in zip(tris.tolist(), numbers):
         f = bm.faces.new([verts[k] for k in t])
         f.material_index = slot
         if who is not None:
-            f[who] = number
+            f[who] = mine
         if whose is not None:
             f[whose] = group
         for k, x in zip(t, f.loops):
@@ -433,45 +440,79 @@ def remesh(context, obj, garment, pattern, loops, spacing=None):
     """New cloth inside changed outlines, worn where the old was. Each loop has places of
     the garment (kept, with their sewing) and new points (x, y). Returns {(loop, number):
     mesh vertex} for the new ones."""
-    flats = layout(garment)
+    rings, = rework(context, obj, garment, pattern, [loops], [pattern], spacing)
+    return {(i, k): int(rings[i][k]) for i, loop in enumerate(loops) for k, item in enumerate(loop)
+            if not isinstance(item, (int, np.integer))}
+
+
+def rework(context, obj, garment, pattern, parts, numbers, spacing=None, moved=None):
+    """The same for a pattern that falls into ``parts``, each a list of loops, the outer one
+    first, with the pattern ``numbers`` they get. ``moved``: {place: where it goes now}.
+    Returns the mesh vertex of every loop's points, per part."""
+    flats, moved = layout(garment), moved or {}
     line = reshape.Outline(garment, pattern, context.scene.stitcher)
+    marks = reshape.marks_of(garment)
     spacing = spacing or spacing_of(garment, pattern)
-    rings, kept, new = [], {}, {}
-    at = 0
-    for i, loop in enumerate(loops):
-        ring = []
-        for k, item in enumerate(loop):
-            if isinstance(item, (int, np.integer)):
-                kept[at] = int(garment.place_of[item])
-                ring.append(flats[item])
-            else:
-                new[at] = i, k
-                ring.append(np.asarray(item, float))
-            at += 1
-        rings.append(np.array(ring))
+    old = garment.tris[garment.tri_owner == pattern]
+    a, b = flats[old[:, 1]] - flats[old[:, 0]], flats[old[:, 2]] - flats[old[:, 0]]
+    turned = float((a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0]).sum()) < 0  # wrong side up on the sheet
+    edges = np.unique(np.sort(np.concatenate([old[:, :2], old[:, 1:], old[:, ::2]]), 1), axis=0)
+    inner, left = line.inner, np.ones(len(line.inner), bool)
+    points, tris, who, kept, shifted, marked, where, base = [], [], [], {}, set(), {}, [], 0
+    for loops, number in zip(parts, numbers):
+        rings, starts, at = [], [], base
+        for loop in loops:
+            ring = []
+            for item in loop:
+                if isinstance(item, (int, np.integer)):
+                    item = int(item)
+                    kept[at] = int(garment.place_of[item])
+                    if item in moved:
+                        shifted.add(at)
+                    if marks[item]:
+                        marked[at] = float(marks[item])
+                    ring.append(moved.get(item, flats[item]))
+                else:
+                    ring.append(np.asarray(item, float))
+                at += 1
+            starts.append((at - len(loop), at))
+            rings.append(np.array(ring))
+        creases, mine = [], inner[:0]
+        if len(inner):  # sewing across the piece, such as a pocket: stays as it is
+            here = inside(flats[inner], rings)
+            mine, left = inner[here], left & ~here
+            spot = {int(p): at + k for k, p in enumerate(mine)}
+            e = edges[np.isin(edges, mine).all(1)]
+            creases = [(spot[int(u)] - base, spot[int(v)] - base) for u, v in e]
+            kept.update({spot[int(p)]: int(garment.place_of[p]) for p in mine})
+        new, t = fill(rings, spacing, flats[mine] if len(mine) else None, creases)
+        points.append(new)
+        tris.append(t + base)
+        who.append(np.full(len(t), number))
+        where.append(starts)
+        base += len(new)
+    if left.any():
+        raise Refused("There is sewing in that place. Delete it first, with Edit Sewing")
     if len(set(kept.values())) != len(kept):
         raise Refused(f"{garment.names[pattern]} is sewn to itself, so its cloth can't be cut now")
-    inner = line.inner
-    creases = []
-    if len(inner):  # sewing across the piece, such as a pocket: stays as it is
-        known = inside(flats[inner], rings)
-        if not known.all():
-            raise Refused("There is sewing in that place. Delete it first, with Edit Sewing")
-        number = {int(p): at + k for k, p in enumerate(inner)}
-        t = garment.tris[garment.tri_owner == pattern]
-        e = np.unique(np.sort(np.concatenate([t[:, :2], t[:, 1:], t[:, ::2]]), 1), axis=0)
-        e = e[np.isin(e, inner).all(1)]
-        creases = [(number[int(a)], number[int(b)]) for a, b in e]
-        kept.update({number[int(p)]: int(garment.place_of[p]) for p in inner})
-    points, tris = fill(rings, spacing, flats[inner] if len(inner) else None, creases)
-    old = garment.tris[garment.tri_owner == pattern]
+    points, tris = np.concatenate(points), np.concatenate(tris)
+    if turned:
+        tris = tris[:, [0, 2, 1]]
+    shared = np.bincount(garment.place_of, minlength=len(obj.data.vertices))
+    shifted = {k for k in shifted if shared[kept[k]] == 1}  # what is joined stays with its seam
     co = flat._get(obj.data.vertices, "co", len(obj.data.vertices), 3, np.float32).astype(np.float64)
     which, share, _far = _where(points, flats, old)
     share = np.clip(share, 0, 1)
     share /= share.sum(1, keepdims=True)
     local = np.einsum("ij,ijk->ik", share, co[garment.place_of[old[which]]])
-    index = _weave(obj, garment, pattern, points, local, tris, kept, _faces_of(obj, garment, pattern))
-    return {key: int(index[k]) for k, key in new.items()}
+    index = _weave(obj, garment, np.concatenate(who), points, local, tris, kept, _faces_of(obj, garment, pattern),
+                   moved=shifted)
+    if marked:  # points on curves, and corners taken away
+        new = flat.FlatGarment(obj)
+        for value in set(marked.values()):
+            those = index[[k for k, v in marked.items() if v == value]]
+            reshape._mark(obj, new, np.nonzero(np.isin(new.place_of, those) & np.isin(new.owner, numbers))[0], value)
+    return [[index[a:b] for a, b in starts] for starts in where]
 
 
 def _sewn_places(scene, garment, pattern):

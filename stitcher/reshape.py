@@ -244,7 +244,7 @@ def twins_of(obj, garment, pattern, outline=None, match=True):
     from . import mirror
 
     out = [(k.b, *mirror.local(garment, k)) for k in mirror.group(obj, pattern)]
-    if match:
+    if match and "stitcher_drawn" not in obj:  # pieces drawn here are linked only on purpose
         done = {p for p, *_r in out} | {pattern}
         for p, flip in matching(obj, garment, pattern, outline):
             if p in done:
